@@ -30,6 +30,7 @@ extern uint32 cpu_model;
 extern t_uint64 ev4_ps_read (void);
 extern uint32 ev4_ps_write_mode (t_uint64 val);
 extern t_uint64 ev4_read_icsr (void);
+extern t_uint64 ev4_read_ibox_ipr (uint32 idx);
 extern t_uint64 ev4_read_abox_ipr (uint32 idx);
 extern t_uint64 ev4_hirr_bits (uint32 pins);
 extern void ev4_write_icsr (t_uint64 val);
@@ -223,18 +224,9 @@ if (is_ibox) switch (idx) {
     case 3:                                             /* ITB_PTE_TEMP */
         res = ev5_itb_pte_temp;
         break;
-    case 1: {                                           /* ITB_PTE */
-        static const uint32 itbr_map_gh[4] = {
-            ITBR_PTE_GH0, ITBR_PTE_GH1, ITBR_PTE_GH2, ITBR_PTE_GH3 };
-        t_uint64 pte = itlb_read ();
-        ev5_itb_pte_temp = (pte & PFN_MASK) |
-            ((pte & PTE_ASM)? ITBR_PTE_ASM: 0) |
-            ((pte & (PTE_KRE|PTE_ERE|PTE_SRE|PTE_URE)) <<
-                (ITBR_PTE_V_KRE - PTE_V_KRE)) |
-            itbr_map_gh[PTE_GETGH (pte)];
-        res = 0;
+    case 1:                                             /* ITB_PTE */
+        res = ev4_read_ibox_ipr (1);
         break;
-        }
     case 11:                                            /* PAL_BASE */
         res = ev4_state.pal_base & 0x00000003FFFFC000;
         break;
@@ -266,8 +258,7 @@ if (is_abox) switch (idx) {
         res = ev4_state.abox_ipr_raw[idx];
         break;
     case 2:                                             /* DTB_PTE */
-        ev5_dtb_pte_temp = dtlb_read ();
-        res = 0;
+        res = ev4_read_abox_ipr (2);
         break;
     case 3:                                             /* DTB_PTE_TEMP */
         res = ev5_dtb_pte_temp;
@@ -384,9 +375,7 @@ if (is_ibox) switch (idx) {
         ev5_dtb_tag = VA_GETVPN (val);
         break;
     case 1:                                             /* ITB_PTE */
-        ev5_itb_pte = (val | PTE_V) & (PFN_MASK | ((t_uint64) (PTE_ASM | PTE_GH |
-            PTE_KRE | PTE_ERE | PTE_SRE | PTE_URE)));
-        itlb_load (ev5_itb_tag, ev5_itb_pte);
+        ev4_write_ibox_ipr (1, val);
         break;
     case 6:                                             /* ITBZAP */
         ev4_itb_zap ();
@@ -432,12 +421,10 @@ if (is_ibox) switch (idx) {
     }
 if (is_abox) switch (idx) {
     case 0:                                             /* TB_CTL/DTB_CTL */
-        ev4_state.abox_ipr_raw[idx] = val;
+        ev4_write_abox_ipr (idx, val);
         break;
     case 2:                                             /* DTB_PTE */
-        ev5_dtb_pte = (val | PTE_V) & (PFN_MASK |
-            ((t_uint64) (PTE_MASK & ~PTE_FOE)));
-        dtlb_load (ev5_dtb_tag, ev5_dtb_pte);
+        ev4_write_abox_ipr (2, val);
         break;
     case 6:                                             /* DTBZAP */
         ev4_dtb_zap ();

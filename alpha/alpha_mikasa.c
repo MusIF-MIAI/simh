@@ -62886,7 +62886,7 @@ if (!mikasa_pal_route_os_events ()) {
 if (lvl & IPL_HALT)
     return STOP_HALT;
 if (ev5_crd && ev4_state.hier_cre &&
-    (ev4_read_abox_ipr (0) & ABOX_M_CRD_EN)) {
+    (ev4_read_abox_ipr (14) & ABOX_M_CRD_EN)) {
     return mikasa_pal_crd_logout ();
     }
 if (((mikasa_pal_live_hirr () & HIRR_M_PC0) && ev4_state.hier_pc0) ||
@@ -65685,7 +65685,7 @@ ev4_state.dtlb_cm = (ev4_state.dtlb_cm & MIKASA_PSV_M_CM);
 static void mikasa_pal_init_ipr_shadows (void)
 {
 ev4_write_icsr (MIKASA_ICCSR_K_INIT);
-ev4_write_abox_ipr (0, MIKASA_ABOX_K_INIT);   /* aboxCtl */
+ev4_write_abox_ipr (14, MIKASA_ABOX_K_INIT);   /* aboxCtl */
 ev4_write_abox_ipr (18, MIKASA_BIU_K_CTL);    /* biuCtl */
 ev4_state.ipl = (ev4_state.ipl & 0x7);
 ev4_state.hier_cre = (ev4_state.ipl <= 6) ? 1 : 0;
@@ -65703,7 +65703,7 @@ ev4_state.sl_clr = 0;
 ev4_state.sl_rcv = 0;
 ev4_state.sl_xmit = 0;
 ev4_state.ibox_ipr_raw[12] = 0;
-ev4_state.abox_ipr_raw[0] = MIKASA_ABOX_K_INIT;
+ev4_state.abox_ipr_raw[0] = 0; /* TB_CTL: 8 KiB pages */
 ev4_state.abox_ipr_raw[18] = MIKASA_BIU_K_CTL;
 }
 
@@ -65893,7 +65893,7 @@ WritePQ (base + CNS_Q_PAL_BASE, ev4_state.pal_base);
 WritePQ (base + CNS_Q_HIER, mikasa_pal_read_hier ());
 WritePQ (base + CNS_Q_SIRR, mikasa_pal_sisr);
 WritePQ (base + CNS_Q_ICCSR, ev4_read_icsr ());
-WritePQ (base + CNS_Q_ABOX_CTL, ev4_read_abox_ipr (0));
+WritePQ (base + CNS_Q_ABOX_CTL, ev4_read_abox_ipr (14));
 WritePQ (base + CNS_Q_BIU_CTL, ev4_read_abox_ipr (18));
 }
 
@@ -65969,7 +65969,7 @@ if ((code >> 32) == 0)
     WritePQ (base + LAF_Q_DC_STAT, ev4_state.abox_ipr_raw[12]);
 WritePQ (base + LAF_Q_DC_ADDR, ev4_read_abox_ipr (11));
 WritePQ (base + LAF_Q_ABOX_CTL, mikasa_pal_read_cns_quad (CNS_Q_ABOX_CTL,
-    ev4_read_abox_ipr (0)));
+    ev4_read_abox_ipr (14)));
 WritePQ (base + LAF_Q_BIU_STAT, ev4_read_abox_ipr (10));
 WritePQ (base + LAF_Q_BIU_ADDR, ev4_read_abox_ipr (9));
 WritePQ (base + LAF_Q_BIU_CTL, mikasa_pal_read_cns_quad (CNS_Q_BIU_CTL,
@@ -66523,12 +66523,12 @@ return SCPE_OK;
 
 static void mikasa_pal_sync_abox_crd (void)
 {
-t_uint64 abox_ctl = ev4_read_abox_ipr (0);
+t_uint64 abox_ctl = ev4_read_abox_ipr (14);
 
 abox_ctl = abox_ctl & ~((t_uint64) ABOX_M_CRD_EN);
 if ((mikasa_pal_mces & MIKASA_MCES_DPC) == 0)
     abox_ctl |= (t_uint64) ABOX_M_CRD_EN;
-ev4_write_abox_ipr (0, abox_ctl);
+ev4_write_abox_ipr (14, abox_ctl);
 
 mikasa_pal_write_cns_quad (CNS_Q_ABOX_CTL, abox_ctl);
 }
@@ -67900,7 +67900,7 @@ switch ((uint32) R[18]) {
 
     case MIKASA_CSERVE_RD_ABOX:
         R[0] = mikasa_pal_read_cns_quad (CNS_Q_ABOX_CTL,
-            ev4_read_abox_ipr (0));
+            ev4_read_abox_ipr (14));
         break;
 
     case MIKASA_CSERVE_RD_ICCSR:
@@ -67913,7 +67913,7 @@ switch ((uint32) R[18]) {
         break;
 
     case MIKASA_CSERVE_WR_ABOX:
-        ev4_write_abox_ipr (0, R[16]);
+        ev4_write_abox_ipr (14, R[16]);
         mikasa_pal_write_cns_quad (CNS_Q_ABOX_CTL, R[16]);
         R[0] = 1;
         break;

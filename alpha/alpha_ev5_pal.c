@@ -1032,21 +1032,46 @@ uint32 ev4_ps_write_mode (t_uint64 val)
 return ((uint32) (val >> 3)) & 3;
 }
 
+/* DEC 21064/21064A HRM, sections 5.2.2, 5.3.1 and 5.3.2.
+   On write PFN[33:13] occupies bits 52:32. On read it occupies
+   bits 33:13. TB_CTL, rather than the PTE input, selects granularity. */
+#define EV4_PFN_MASK 0x1FFFFFu
+#define EV4_READ_ENABLES (PTE_KRE | PTE_ERE | PTE_SRE | PTE_URE)
+#define EV4_WRITE_ENABLES (PTE_KWE | PTE_EWE | PTE_SWE | PTE_UWE)
+
+static t_uint64 ev4_pte_input (t_uint64 value, t_bool instruction)
+{
+uint32 gh = ev4_state.abox_ipr_raw[0] & PTE_GH;
+uint32 access = EV4_READ_ENABLES | PTE_ASM;
+
+if (instruction) {
+    if (gh != PTE_GH)
+        gh = 0;
+    }
+else
+    access |= EV4_WRITE_ENABLES | PTE_FOW | PTE_FOR;
+return (value & ((t_uint64) EV4_PFN_MASK << PTE_V_PFN)) |
+    (value & access) | gh | PTE_V;
+}
+
+static t_uint64 ev4_pte_readback (t_uint64 pte, t_bool instruction)
+{
+t_uint64 result = (((pte >> PTE_V_PFN) & EV4_PFN_MASK) << 13) |
+    ((pte & EV4_READ_ENABLES) << 1);
+if (pte & PTE_ASM)
+    result |= ((t_uint64) 1 << 34);
+if (!instruction)
+    result |= ((pte & EV4_WRITE_ENABLES) >> 7) |
+        ((pte & (PTE_FOW | PTE_FOR)) << 2);
+return result;
+}
+
 t_uint64 ev4_read_ibox_ipr (uint32 idx)
 {
-t_uint64 res;
-static const uint32 itbr_map_gh[4] = {
-    ITBR_PTE_GH0, ITBR_PTE_GH1, ITBR_PTE_GH2, ITBR_PTE_GH3 };
-
 switch (idx) {
 
     case 1:                                             /* ITB_PTE */
-        res = itlb_read ();
-        ev5_itb_pte_temp = (res & PFN_MASK) |
-            ((res & PTE_ASM)? ITBR_PTE_ASM: 0) |
-            ((res & (PTE_KRE|PTE_ERE|PTE_SRE|PTE_URE)) <<
-                (ITBR_PTE_V_KRE - PTE_V_KRE)) |
-            itbr_map_gh[PTE_GETGH (res)];
+        ev5_itb_pte_temp = ev4_pte_readback (itlb_read (), TRUE);
         return 0;
 
     case 2:                                             /* ICCSR */
@@ -1110,12 +1135,12 @@ t_uint64 ev4_read_abox_ipr (uint32 idx)
 {
 switch (idx) {
 
-    case 0:                                             /* ABOX_CTL */
+    case 0:                                             /* TB_CTL */
     case 14:                                            /* ABOX_CTL */
-        return ev4_state.abox_ipr_raw[0];
+        return ev4_state.abox_ipr_raw[idx];
 
     case 2:                                             /* DTB_PTE */
-        ev5_dtb_pte_temp = dtlb_read ();
+        ev5_dtb_pte_temp = ev4_pte_readback (dtlb_read (), FALSE);
         return 0;
 
     case 3:                                             /* DTB_PTE_TEMP */
@@ -1149,8 +1174,7 @@ switch (idx) {
         break;
 
     case 1:                                             /* ITB_PTE */
-        ev5_itb_pte = (val | PTE_V) & (PFN_MASK | ((t_uint64) (PTE_ASM | PTE_GH |
-            PTE_KRE | PTE_ERE | PTE_SRE | PTE_URE)));
+        ev5_itb_pte = ev4_pte_input (val, TRUE);
         itlb_load (ev5_itb_tag, ev5_itb_pte);
         break;
 
@@ -1211,9 +1235,11 @@ void ev4_write_abox_ipr (uint32 idx, t_uint64 val)
 {
 switch (idx) {
 
-    case 0:                                             /* ABOX_CTL */
+    case 0:                                             /* TB_CTL */
+        ev4_state.abox_ipr_raw[0] = val & PTE_GH;
+        break;
+
     case 14:                                            /* ABOX_CTL */
-        ev4_state.abox_ipr_raw[0] = val;
         ev4_state.abox_ipr_raw[14] = val;
         ev5_mcsr = ((uint32) val) & MCSR_RW;
         dtlb_set_spage ((((uint32) val) & EV4_ABOX_M_SPE_1 ? SPEN_43 : 0) |
@@ -1221,8 +1247,7 @@ switch (idx) {
         break;
 
     case 2:                                             /* DTB_PTE */
-        ev5_dtb_pte = (val | PTE_V) & (PFN_MASK |
-            ((t_uint64) (PTE_MASK & ~PTE_FOE)));
+        ev5_dtb_pte = ev4_pte_input (val, FALSE);
         dtlb_load (ev5_dtb_tag, ev5_dtb_pte);
         break;
 

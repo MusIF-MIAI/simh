@@ -233,47 +233,24 @@ void tlb_is (t_uint64 va, uint32 flags)
 {
 uint32 va_sext = VA_GETSEXT (va);
 uint32 vpn = VA_GETVPN (va);
-TLBENT *itlbp, *dtlbp;
 uint32 i;
-uint32 did_inval;
 
 if ((va_sext != 0) && (va_sext != VA_M_SEXT)) return;
-if (flags & TLB_CA) {
-    if (flags & TLB_CI) {
-        did_inval = 0;
-        for (i = 0; i < ITLB_SIZE; i++) {
-            if (((vpn ^ itlb[i].tag) & ~((uint32) itlb[i].gh_mask)) == 0) {
-                tlb_inval (&itlb[i]);
-                did_inval = 1;
-                }
-            }
-        if (did_inval) {
-            tlb_inval (&i_mini_tlb);
-            ITLB_SORT;
-            }
+if (flags & TLB_CI) {
+    for (i = 0; i < ITLB_SIZE; i++) {
+        if (((flags & TLB_CA) || (itlb_asn == itlb[i].asn)) &&
+            (((vpn ^ itlb[i].tag) & ~(uint32) itlb[i].gh_mask) == 0))
+            tlb_inval (&itlb[i]);
         }
-    if (flags & TLB_CD) {
-        did_inval = 0;
-        for (i = 0; i < DTLB_SIZE; i++) {
-            if (((vpn ^ dtlb[i].tag) & ~((uint32) dtlb[i].gh_mask)) == 0) {
-                tlb_inval (&dtlb[i]);
-                did_inval = 1;
-                }
-            }
-        if (did_inval) {
-            tlb_inval (&d_mini_tlb);
-            DTLB_SORT;
-            }
-        }
-    return;
-    }
-if ((flags & TLB_CI) && (itlbp = itlb_lookup (vpn))) {
-    tlb_inval (itlbp);
     tlb_inval (&i_mini_tlb);
     ITLB_SORT;
     }
-if ((flags & TLB_CD) && (dtlbp = dtlb_lookup (vpn))) {
-    tlb_inval (dtlbp);
+if (flags & TLB_CD) {
+    for (i = 0; i < DTLB_SIZE; i++) {
+        if (((flags & TLB_CA) || (dtlb_asn == dtlb[i].asn)) &&
+            (((vpn ^ dtlb[i].tag) & ~(uint32) dtlb[i].gh_mask) == 0))
+            tlb_inval (&dtlb[i]);
+        }
     tlb_inval (&d_mini_tlb);
     DTLB_SORT;
     }
@@ -379,6 +356,7 @@ uint32 i, gh;
 for (i = 0; i < ITLB_SIZE; i++) {
     if (itlb[i].idx == itlb_nlu) {
         TLBENT *tlbp = itlb + i;
+        uint32 slot = tlbp->idx;
         itlb_nlu = itlb_nlu + 1;
         if (itlb_nlu >= ITLB_SIZE) itlb_nlu = 0;
         tlbp->tag = vpn;
@@ -387,9 +365,15 @@ for (i = 0; i < ITLB_SIZE; i++) {
         tlbp->asn = itlb_asn;
         gh = PTE_GETGH (tlbp->pte);
         tlbp->gh_mask = (1u << (3 * gh)) - 1;
+        tlbp->tag &= ~(uint32) tlbp->gh_mask;
+        tlbp->pfn &= ~(uint32) tlbp->gh_mask;
         tlb_inval (&i_mini_tlb);
         ITLB_SORT;
-        return tlbp;
+        /* Sorting moves the entry; find the hardware slot just loaded. */
+        for (i = 0; i < ITLB_SIZE; i++) {
+            if (itlb[i].idx == slot) return &itlb[i];
+            }
+        break;
         }
     }
 fprintf (stderr, "%%ITLB entry not found, itlb_nlu = %d\n", itlb_nlu);
@@ -405,6 +389,7 @@ uint32 i, gh;
 for (i = 0; i < DTLB_SIZE; i++) {
     if (dtlb[i].idx == dtlb_nlu) {
         TLBENT *tlbp = dtlb + i;
+        uint32 slot = tlbp->idx;
         dtlb_nlu = dtlb_nlu + 1;
         if (dtlb_nlu >= DTLB_SIZE) dtlb_nlu = 0;
         tlbp->tag = vpn;
@@ -413,6 +398,8 @@ for (i = 0; i < DTLB_SIZE; i++) {
         tlbp->asn = dtlb_asn;
         gh = PTE_GETGH (tlbp->pte);
         tlbp->gh_mask = (1u << (3 * gh)) - 1;
+        tlbp->tag &= ~(uint32) tlbp->gh_mask;
+        tlbp->pfn &= ~(uint32) tlbp->gh_mask;
         if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
             (mikasa_spt_tail_trace < 256) &&
             (getenv ("MIKASA_TRACE_SPT_TLB") != NULL) &&
@@ -428,7 +415,11 @@ for (i = 0; i < DTLB_SIZE; i++) {
             }
         tlb_inval (&d_mini_tlb);
         DTLB_SORT;
-        return tlbp;
+        /* Sorting moves the entry; find the hardware slot just loaded. */
+        for (i = 0; i < DTLB_SIZE; i++) {
+            if (dtlb[i].idx == slot) return &dtlb[i];
+            }
+        break;
         }
     }
 fprintf (stderr, "%%DTLB entry not found, dtlb_nlu = %d\n", dtlb_nlu);
