@@ -134,7 +134,7 @@ if ((dtlb_spage & SPEN_43) && (VPN_GETSP43 (vpn) == 2))
 if ((dtlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE))
     return (va & SP32_MASK);                            /* 32b superpage? */
 if ((tlbp = dtlb_lookup (vpn)))                         /* try TLB */
-    return PHYS_ADDR (tlbp->pfn, va);                   /* found it */
+    return TLB_PHYS_ADDR (tlbp, va);                    /* found it */
 if (ev5_mcsr & MCSR_NT) exc = cons_find_pte_nt (va, &pte64);
 else exc = cons_find_pte_srm (va, &pte64);
 if (exc || ((pte64 & PTE_V) == 0)) return M64;          /* check valid */

@@ -1699,7 +1699,7 @@ if (!(tlbp = dtlb_lookup (vpn))) {                      /* lookup vpn; miss? */
     tlbp = dtlb_load (vpn, pte);                        /* load new entry */
     }
 if (acc & ~tlbp->pte) return mm_exc (acc & ~tlbp->pte); /* check access */
-if (pa) *pa = PHYS_ADDR (tlbp->pfn, va);                /* return phys addr */
+if (pa) *pa = TLB_PHYS_ADDR (tlbp, va);                 /* return phys addr */
 return 0;                                               /* ok */
 }
 

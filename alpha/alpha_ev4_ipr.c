@@ -49,11 +49,15 @@ extern void mikasa_refresh_cpu_info (void);
 static void ev4_flush_ic (void)
 {
 tlb_ia (TLB_CI | TLB_CA);
+if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
+    mikasa_imb_boot_icache ();
 }
 
 static void ev4_flush_ic_asm (void)
 {
 tlb_ia (TLB_CI);
+if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
+    mikasa_imb_boot_icache ();
 }
 
 static void ev4_itb_zap (void)

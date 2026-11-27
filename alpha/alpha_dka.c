@@ -46,6 +46,7 @@ t_stat dka_set_osflags (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat dka_show_osflags (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 t_stat mikasa_boot_prepare (CONST char *bootdev, uint32 osflags,
     t_uint64 image_bytes);
+void mikasa_set_boot_osflags (uint32 osflags);
 
 static uint32 dka_get_unit_index (UNIT *uptr);
 static uint32 dka_get_le32 (const uint8 *buf, uint32 off);
@@ -171,6 +172,7 @@ flags = get_uint (cptr, 16, 0xFFFFFFFFu, &r);
 if (r != SCPE_OK)
     return r;
 dka_osflags = (uint32) flags;
+mikasa_set_boot_osflags (dka_osflags);
 return SCPE_OK;
 }
 

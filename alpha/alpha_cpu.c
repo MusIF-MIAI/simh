@@ -124,6 +124,9 @@
 
 #include "alpha_defs.h"
 
+extern void mikasa_trace_low_pc_cpu_jump (t_uint64 inst_pc, uint32 ir,
+    uint32 ra, uint32 rb, t_uint64 rbv, t_uint64 new_pc);
+
 #define UNIT_V_CONH     (UNIT_V_UF + 0)                 /* halt to console */
 #define UNIT_V_MSIZE    (UNIT_V_UF + 1)
 #define UNIT_CONH       (1 << UNIT_V_CONH)
@@ -214,6 +217,12 @@ t_stat cpu_show_virt (FILE *of, UNIT *uptr, int32 val, CONST void *desc);
 t_stat cpu_fprint_one_inst (FILE *st, uint32 ir, t_uint64 pc, t_uint64 ra, t_uint64 rb);
 t_stat mikasa_boot_rom (int32 unitno);
 extern uint32 mikasa_scc_scale;
+extern uint32 mikasa_sysboot_pre_instruction_enabled;
+extern DEVICE mikasa_dev;
+extern void mikasa_sysboot_pre_instruction (t_uint64 pc);
+extern t_bool mikasa_sysboot_consume_pre_instruction_skip (void);
+
+#define MIKASA_DBG_TRACE 0x0100
 
 extern t_uint64 op_ldf (t_uint64 op);
 extern t_uint64 op_ldg (t_uint64 op);
@@ -403,6 +412,7 @@ while (reason == 0) {
 
     int32 i;
     uint32 op, ra, rb, rc, fnc, sc, s32, t32, sgn;
+    t_uint64 inst_pc;
     t_int64 s1, s2, sr;
     t_uint64 ea, dsp, rbv, res, s64, t64;
 
@@ -435,10 +445,98 @@ while (reason == 0) {
         else
             pcc_l = pcc_l + 1;
         }
+    inst_pc = PC & M64;
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        mikasa_sysboot_pre_instruction_enabled) {
+        mikasa_sysboot_pre_instruction (inst_pc);
+        if (mikasa_sysboot_consume_pre_instruction_skip ())
+            continue;
+        }
     ir = ReadI (PC);                                    /* get instruction */
+    if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
+        static uint32 mikasa_execinit_postinit_cpu_trace = 0;
+        static int mikasa_execinit_postinit_cpu_trace_enabled = -1;
+
+        if (mikasa_execinit_postinit_cpu_trace_enabled < 0)
+            mikasa_execinit_postinit_cpu_trace_enabled =
+                (getenv ("MIKASA_TRACE_EXECINIT_POSTINIT_STDOUT") != NULL);
+        if (mikasa_execinit_postinit_cpu_trace_enabled &&
+            (mikasa_execinit_postinit_cpu_trace < 4096) &&
+            (((inst_pc >= 0xFFFFFFFF82026000ULL) &&
+              (inst_pc < 0xFFFFFFFF82028100ULL)) ||
+             ((inst_pc >= 0xFFFFFFFF87C50670ULL) &&
+              (inst_pc < 0xFFFFFFFF87C50740ULL)))) {
+            sim_printf (
+                "MIKASA EXECINIT-CPU pc=%llX ir=%08X "
+                "r0=%llX r1=%llX r2=%llX r3=%llX r4=%llX r5=%llX "
+                "r6=%llX r7=%llX r8=%llX r13=%llX r16=%llX r17=%llX "
+                "r18=%llX r19=%llX r20=%llX r21=%llX ra=%llX pv=%llX "
+                "gp=%llX sp=%llX pal=%u\n",
+                (unsigned long long) inst_pc, ir,
+                (unsigned long long) R[0], (unsigned long long) R[1],
+                (unsigned long long) R[2], (unsigned long long) R[3],
+                (unsigned long long) R[4], (unsigned long long) R[5],
+                (unsigned long long) R[6], (unsigned long long) R[7],
+                (unsigned long long) R[8], (unsigned long long) R[13],
+                (unsigned long long) R[16], (unsigned long long) R[17],
+                (unsigned long long) R[18], (unsigned long long) R[19],
+                (unsigned long long) R[20], (unsigned long long) R[21],
+                (unsigned long long) R[26], (unsigned long long) R[27],
+                (unsigned long long) R[29], (unsigned long long) SP,
+                pal_mode);
+            mikasa_execinit_postinit_cpu_trace++;
+            }
+        }
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        (((inst_pc >= 0xFFFFFFFF874C2B00ULL) &&
+          (inst_pc < 0xFFFFFFFF874C3600ULL)) ||
+         ((inst_pc >= 0xFFFFFFFF874C5A70ULL) &&
+          (inst_pc < 0xFFFFFFFF874C5DB0ULL)) ||
+         ((inst_pc >= 0xFFFFFFFF874C5DD0ULL) &&
+          (inst_pc < 0xFFFFFFFF874C6170ULL)) ||
+         ((inst_pc >= 0xFFFFFFFF80015F70ULL) &&
+          (inst_pc < 0xFFFFFFFF80016320ULL)) ||
+         ((inst_pc >= 0xFFFFFFFF874CEA00ULL) &&
+          (inst_pc < 0xFFFFFFFF874CEC00ULL))) &&
+        (getenv ("MIKASA_TRACE_EXEC_ALLOC_CPU") != NULL)) {
+        static uint32 mikasa_exec_alloc_cpu_trace = 0;
+
+        if (mikasa_exec_alloc_cpu_trace < 2048) {
+            sim_printf (
+                "MIKASA EXECALLOC-CPU pc=%llX ir=%08X "
+                "r0=%llX r1=%llX r2=%llX r3=%llX r4=%llX r5=%llX "
+                "r6=%llX r7=%llX r8=%llX r9=%llX r10=%llX r13=%llX "
+                "r14=%llX r15=%llX r16=%llX r17=%llX r18=%llX "
+                "r22=%llX r24=%llX r25=%llX ra=%llX pv=%llX "
+                "gp=%llX sp=%llX\n",
+                (unsigned long long) inst_pc, ir,
+                (unsigned long long) R[0], (unsigned long long) R[1],
+                (unsigned long long) R[2], (unsigned long long) R[3],
+                (unsigned long long) R[4], (unsigned long long) R[5],
+                (unsigned long long) R[6], (unsigned long long) R[7],
+                (unsigned long long) R[8], (unsigned long long) R[9],
+                (unsigned long long) R[10], (unsigned long long) R[13],
+                (unsigned long long) R[14], (unsigned long long) R[15],
+                (unsigned long long) R[16], (unsigned long long) R[17],
+                (unsigned long long) R[18], (unsigned long long) R[22],
+                (unsigned long long) R[24], (unsigned long long) R[25],
+                (unsigned long long) R[26], (unsigned long long) R[27],
+                (unsigned long long) R[29], (unsigned long long) SP);
+            mikasa_exec_alloc_cpu_trace++;
+            }
+        }
     op = I_GETOP (ir);                                  /* get opcode */
     ra = I_GETRA (ir);                                  /* get ra */
     rb = I_GETRB (ir);                                  /* get rb */
+
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        (inst_pc >= 0x1B940) && (inst_pc <= 0x1B954))
+        sim_debug (MIKASA_DBG_TRACE, &mikasa_dev,
+            "MIKASA CPU pre pc=%llX ir=%08X op=%02X ra=%u rb=%u "
+            "r26=%llX r29=%llX sp=%llX\n",
+            (unsigned long long) inst_pc, ir, op, ra, rb,
+            (unsigned long long) R[26], (unsigned long long) R[29],
+            (unsigned long long) SP);
 
     if (tracing) {                                      /* trace or history? */
         if (hst_lnt) {                                  /* history enabled? */
@@ -658,9 +756,50 @@ while (reason == 0) {
 
     case OP_JMP:                                        /* JMP */
         PCQ_ENTRY;
+        if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+            (getenv ("MIKASA_TRACE_JMP_POST") != NULL) &&
+            (((PC >= 0xFFFFFFFF874C5D20ULL) &&
+              (PC < 0xFFFFFFFF874C5D40ULL)) ||
+             ((PC >= 0xFFFFFFFF82024000ULL) &&
+              (PC < 0xFFFFFFFF82026000ULL)) ||
+             ((inst_pc >= 0xFFFFFFFF874C5D20ULL) &&
+              (inst_pc < 0xFFFFFFFF874C5D40ULL)) ||
+             ((inst_pc >= 0xFFFFFFFF82024000ULL) &&
+              (inst_pc < 0xFFFFFFFF82026000ULL)))) {
+            sim_printf ("MIKASA JMP pre pc=%llX ir=%08X ra=%u rb=%u "
+                "rbv=%llX r26=%llX r27=%llX r29=%llX sp=%llX\n",
+                (unsigned long long) PC, ir, ra, rb,
+                (unsigned long long) R[rb],
+                (unsigned long long) R[26],
+                (unsigned long long) R[27],
+                (unsigned long long) R[29],
+                (unsigned long long) SP);
+            }
         rbv = R[rb];                                    /* in case Ra = Rb */
         if (ra != 31) R[ra] = PC & ~((t_uint64) 3);     /* save PC */
         PC = (rbv & ~((t_uint64) 3)) | (PC & 3);        /* jump */
+        if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
+            mikasa_trace_low_pc_cpu_jump (inst_pc, ir, ra, rb, rbv, PC);
+        if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+            (getenv ("MIKASA_TRACE_JMP_POST") != NULL) &&
+            (((PC >= 0xFFFFFFFF874C5D20ULL) &&
+              (PC < 0xFFFFFFFF874C5D40ULL)) ||
+             ((PC >= 0xFFFFFFFF82024000ULL) &&
+              (PC < 0xFFFFFFFF82026000ULL)) ||
+             ((inst_pc >= 0xFFFFFFFF874C5D20ULL) &&
+              (inst_pc < 0xFFFFFFFF874C5D40ULL)) ||
+             ((inst_pc >= 0xFFFFFFFF82024000ULL) &&
+              (inst_pc < 0xFFFFFFFF82026000ULL)))) {
+            sim_printf ("MIKASA JMP post oldpc=%llX newpc=%llX ir=%08X "
+                "ra=%u rb=%u rbv=%llX r26=%llX r27=%llX r29=%llX "
+                "sp=%llX\n",
+                (unsigned long long) inst_pc, (unsigned long long) PC,
+                ir, ra, rb, (unsigned long long) rbv,
+                (unsigned long long) R[26],
+                (unsigned long long) R[27],
+                (unsigned long long) R[29],
+                (unsigned long long) SP);
+            }
         break;
 
     case OP_BR:                                         /* BR, BSR */
@@ -1573,7 +1712,8 @@ while (reason == 0) {
 
     case OP_PAL:                                        /* PAL code */
         fnc = I_GETPAL (ir);                            /* get function code */
-        if ((fnc & 0x40) || (fnc >= 0xC0))              /* out of range? */
+        if (((fnc & 0x40) || (fnc >= 0xC0)) &&          /* out of range? */
+            !mikasa_allow_extended_call_pal (fnc))
             ABORT (EXC_RSVI);
         reason = pal_proc_inst (fnc);                   /* processed externally */
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
@@ -1588,6 +1728,14 @@ while (reason == 0) {
         trap_mask = 0;
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
         }
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        (inst_pc >= 0x1B940) && (inst_pc <= 0x1B954))
+        sim_debug (MIKASA_DBG_TRACE, &mikasa_dev,
+            "MIKASA CPU post pc=%llX next=%llX reason=%d r26=%llX "
+            "r29=%llX sp=%llX\n",
+            (unsigned long long) inst_pc, (unsigned long long) PC,
+            reason, (unsigned long long) R[26],
+            (unsigned long long) R[29], (unsigned long long) SP);
     }                                                   /* end while */
 pcc_l = pcc_l & M32;
 pcq_r->qptr = pcq_p;                                    /* update pc q ptr */

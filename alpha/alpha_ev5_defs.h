@@ -87,6 +87,10 @@ typedef struct {
     uint32                      pte;                    /* swre/pte */
     } TLBENT;
 
+#define TLB_PHYS_ADDR(t,v) \
+    (((((t_uint64) ((t)->pfn | (VA_GETVPN (v) & (t)->gh_mask))) << \
+    VA_N_OFF) | VA_GETOFF (v)) & EV5_PA_MASK)
+
 /* Register shadow */
 
 #define PALSHAD_SIZE            8

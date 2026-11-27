@@ -51,6 +51,7 @@
 #include "alpha_ev5_defs.h"
 #include "alpha_ev4_ipr.h"
 #include "alpha_ev4_state.h"
+#include <stdlib.h>
 
 #define EV4_PALO_INTR   0x00E0
 
@@ -104,6 +105,7 @@ t_stat ev4_pal_19 (uint32 ir);
 t_stat ev4_pal_1d (uint32 ir);
 static t_bool pal_hwre_enabled (void);
 static t_bool ev4_ipr_is_mikasa (void);
+static uint32 ev4_mikasa_eval_vms_intr (uint32 flag);
 t_bool ev4_icsr_hwe (void);
 t_uint64 ev4_hirr_bits (uint32 pins);
 t_uint64 ev4_read_icsr (void);
@@ -134,6 +136,8 @@ void ev4_write_abox_ipr (uint32 idx, t_uint64 val);
 #define EV4_ICCSR_W_RES4        (((t_uint64) 1u) << 4)
 #define EV4_ICCSR_W_PC0         (((t_uint64) 1u) << 3)
 #define EV4_ICCSR_W_PC1         (((t_uint64) 1u) << 0)
+#define EV4_ABOX_M_SPE_1        (((uint32) 1u) << 4)
+#define EV4_ABOX_M_SPE_2        (((uint32) 1u) << 5)
 #define EV4_ICCSR_W_RW          (((t_uint64) EV4_ICCSR_W_M_ASN << EV4_ICCSR_W_V_ASN) | \
                                  ((t_uint64) EV4_ICCSR_W_M_PCE << EV4_ICCSR_W_V_PCE) | \
                                  EV4_ICCSR_W_RES46 | EV4_ICCSR_W_RES43 | \
@@ -358,6 +362,8 @@ uint32 mikasa_asten = ev5_asten;
 uint32 mikasa_astrr = ev5_astrr;
 
 if (flag && pal_mode) return 0;
+if (ev4_ipr_is_mikasa ())
+    return ev4_mikasa_eval_vms_intr (flag);
 if (ev5_mchk) req = IPL_1F;
 else if (!ev4_ipr_is_mikasa () && ev5_crd && (ev5_icsr & ICSR_CRDE))
     req = IPL_CRD;
@@ -411,6 +417,69 @@ if ((req < IPL_AST) && (mikasa_astrr & mikasa_asten & ast_map[itlb_cm]))
 if (req <= lvl) req = 0;
 if (ev5_sli && (ev5_icsr & ICSR_SLE)) req = req | IPL_SLI;
 if (ev5_isr & ISR_HALT) req = req | IPL_HALT;
+return req;
+}
+
+static uint32 ev4_mikasa_eval_vms_intr (uint32 flag)
+{
+uint32 i;
+uint32 lvl = flag ? (ev5_ipl & 0x1F) : 0;
+uint32 req = 0;
+static uint32 intr_trace_count = 0;
+static const int32 sw_int_mask[32] = {
+    0xFFFE, 0xFFFC, 0xFFF8, 0xFFF0,
+    0xFFE0, 0xFFC0, 0xFF80, 0xFF00,
+    0xFE00, 0xFC00, 0xF800, 0xF000,
+    0xE000, 0xC000, 0x8000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000
+    };
+
+if (flag && (ev5_isr & ISR_HALT)) {
+    req = IPL_HALT;
+    goto done;
+    }
+
+for (i = IPL_HMAX; i >= IPL_HMIN; i--) {
+    if (i <= lvl)
+        goto done;
+    if (((ev4_state.hier >> (i - IPL_HMIN)) & 1) &&
+        int_req[i - IPL_HMIN]) {
+        req = i;
+        goto done;
+        }
+    }
+if (ev4_state.sirr & sw_int_mask[lvl]) {
+    for (i = IPL_SMAX; i > lvl; i--) {
+        if ((ev4_state.sirr >> i) & 1) {
+            req = ((i < IPL_AST) &&
+                (ev5_astrr & ev4_state.aster & ast_map[itlb_cm])) ?
+                IPL_AST : i;
+            goto done;
+            }
+        }
+    }
+req = ((lvl < IPL_AST) &&
+    (ev5_astrr & ev4_state.aster & ast_map[itlb_cm])) ? IPL_AST : 0;
+
+done:
+if ((getenv ("MIKASA_TRACE_INTR") != NULL) &&
+    (cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+    (intr_trace_count < 512) &&
+    (PC >= 0xFFFFFFFF82019000ULL) &&
+    (PC <= 0xFFFFFFFF82019400ULL)) {
+    sim_printf ("MIKASA EVAL_INTR flag=%u pc=%llX lvl=%X req=%X "
+        "ev5_ipl=%X hier=%X int=%X/%X/%X/%X/%X/%X sirr=%X "
+        "ev5_sirr=%X aster=%X astrr=%X itlb_cm=%X isr=%llX\n",
+        flag, (unsigned long long) PC, lvl, req, ev5_ipl,
+        ev4_state.hier, int_req[0], int_req[1], int_req[2], int_req[3],
+        int_req[4], int_req[5], ev4_state.sirr, ev5_sirr,
+        ev4_state.aster, ev5_astrr, itlb_cm,
+        (unsigned long long) ev5_isr);
+    intr_trace_count++;
+    }
 return req;
 }
 
@@ -987,7 +1056,7 @@ switch (idx) {
         return ev5_itb_pte_temp;
 
     case 4:                                             /* EXC_ADDR */
-        return ev5_excaddr;
+        return ev4_state.exc_addr;
 
     case 5:                                             /* SL_RCV */
         return 0;
@@ -1041,6 +1110,10 @@ t_uint64 ev4_read_abox_ipr (uint32 idx)
 {
 switch (idx) {
 
+    case 0:                                             /* ABOX_CTL */
+    case 14:                                            /* ABOX_CTL */
+        return ev4_state.abox_ipr_raw[0];
+
     case 2:                                             /* DTB_PTE */
         ev5_dtb_pte_temp = dtlb_read ();
         return 0;
@@ -1062,7 +1135,7 @@ switch (idx) {
         return (((t_uint64) pcc_h) << 32) | ((t_uint64) pcc_l);
 
     default:
-        return 0;
+        return ev4_state.abox_ipr_raw[idx & 0x1F];
         }
 }
 
@@ -1086,6 +1159,7 @@ switch (idx) {
         break;
 
     case 4:                                             /* EXC_ADDR */
+        ev4_state.exc_addr = val;
         ev5_excaddr = val;
         break;
 
@@ -1137,6 +1211,15 @@ void ev4_write_abox_ipr (uint32 idx, t_uint64 val)
 {
 switch (idx) {
 
+    case 0:                                             /* ABOX_CTL */
+    case 14:                                            /* ABOX_CTL */
+        ev4_state.abox_ipr_raw[0] = val;
+        ev4_state.abox_ipr_raw[14] = val;
+        ev5_mcsr = ((uint32) val) & MCSR_RW;
+        dtlb_set_spage ((((uint32) val) & EV4_ABOX_M_SPE_1 ? SPEN_43 : 0) |
+            (((uint32) val) & EV4_ABOX_M_SPE_2 ? SPEN_32 : 0));
+        break;
+
     case 2:                                             /* DTB_PTE */
         ev5_dtb_pte = (val | PTE_V) & (PFN_MASK |
             ((t_uint64) (PTE_MASK & ~PTE_FOE)));
@@ -1164,7 +1247,10 @@ switch (idx) {
 
     case 21:                                            /* FLUSH_IC */
     case 23:                                            /* FLUSH_IC_ASM */
+        break;
+
     default:
+        ev4_state.abox_ipr_raw[idx & 0x1F] = val;
         break;
         }
 }

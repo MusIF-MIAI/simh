@@ -28,11 +28,13 @@ STATIC_ASSERT_EQ(ev4_cserve_putc, EV4_CSERVE_K_PUTC == 0x0F);
 extern uint32 cpu_model;
 extern t_uint64 PC_Global;
 extern t_uint64 PC;
+extern t_uint64 p1;
 extern t_uint64 R[32];
 extern t_uint64 ev5_palshad[PALSHAD_SIZE], ev5_palsave[PALSHAD_SIZE];
 extern t_uint64 pcq[PCQ_SIZE];
 extern int32 pcq_p;
 extern uint32 pc_align, pal_mode, itlb_cm, dtlb_cm;
+extern uint32 ir;
 extern uint32 fpen, pcc_h, pcc_l, lock_flag;
 extern uint32 ev5_ipl;
 extern t_uint64 ev5_icsr;
@@ -49,8 +51,11 @@ extern t_stat mikasa_pal_proc_excp (uint32 abval);
 extern t_stat mikasa_pal_proc_inst (uint32 fnc);
 extern DEVICE mikasa_dev;
 extern jmp_buf save_env;
+extern t_bool mikasa_srm_bootstrap_active (void);
+extern t_bool mikasa_srm_os_handoff_active (void);
 
 #define MIKASA_DBG_PAL 0x0040
+#define MIKASA_DBG_BOOT 0x0080
 
 typedef struct {
     t_uint64 iccsr, hirr, hier, sirr, astrr, aster, sier;
@@ -86,6 +91,12 @@ static t_stat ev4_unhandled_event (const char *kind, uint32 code)
 sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
     "EV4PAL unhandled %s code=%u pc=%016llX\n",
     kind, code, (unsigned long long) PC);
+sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
+    "EV4PAL unhandled %s code=%u pc=%016llX p1=%016llX ir=%08X "
+    "pal=%u itlb_cm=%u dtlb_cm=%u sp=%016llX ra=%016llX gp=%016llX\n",
+    kind, code, (unsigned long long) PC, (unsigned long long) p1,
+    ir, pal_mode, itlb_cm, dtlb_cm, (unsigned long long) R[30],
+    (unsigned long long) R[26], (unsigned long long) R[29]);
 return SCPE_IERR;
 }
 
@@ -116,7 +127,21 @@ return ev4_palent (fpc, off);
 t_stat ev4_rei (void)
 {
 uint32 new_pal = ((uint32) ev4_state.exc_addr) & 1;
+static uint32 trace_count = 0;
 
+if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+    (trace_count < 128) &&
+    ((VA_GETSEXT (PC) != 0) || (ev4_state.exc_addr == 0))) {
+    sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
+        "EV4PAL HW_REI pc=%llX exc=%llX ev5=%llX pal=%u "
+        "r26=%llX r27=%llX gp=%llX sp=%llX\n",
+        (unsigned long long) PC,
+        (unsigned long long) ev4_state.exc_addr,
+        (unsigned long long) ev5_excaddr, pal_mode,
+        (unsigned long long) R[26], (unsigned long long) R[27],
+        (unsigned long long) R[29], (unsigned long long) R[30]);
+    trace_count++;
+    }
 PCQ_ENTRY;
 PC = ev4_state.exc_addr;
 if (pal_mode && !new_pal) {
@@ -209,7 +234,46 @@ return ev5_pal_proc_excp (abval);
 t_stat pal_proc_inst (uint32 fnc)
 {
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
+    static uint32 mikasa_halt_trace = 0;
+
     ev4_sync_from_simh ();
+    if ((fnc == 0) && (mikasa_halt_trace < 64)) {
+        uint32 prev = 0;
+
+        if (PC >= 4)
+            prev = ReadPL ((PC - 4) & M64);
+        if (getenv ("MIKASA_TRACE_EXECINIT_POSTINIT_STDOUT") != NULL)
+            sim_printf ("EV4PAL CALL_PAL HALT stdout pc=%llX pal=%u "
+                "bootpal=%u handoff=%u itlb_cm=%u prev=%08X "
+                "r0=%llX r16=%llX r17=%llX r18=%llX r19=%llX "
+                "r20=%llX r21=%llX r26=%llX r27=%llX sp=%llX\n",
+                (unsigned long long) PC, pal_mode,
+                mikasa_srm_bootstrap_active (),
+                mikasa_srm_os_handoff_active (), itlb_cm, prev,
+                (unsigned long long) R[0],
+                (unsigned long long) R[16],
+                (unsigned long long) R[17],
+                (unsigned long long) R[18],
+                (unsigned long long) R[19],
+                (unsigned long long) R[20],
+                (unsigned long long) R[21],
+                (unsigned long long) R[26],
+                (unsigned long long) R[27],
+                (unsigned long long) R[30]);
+        sim_debug (MIKASA_DBG_PAL, &mikasa_dev, "EV4PAL CALL_PAL HALT pc=%llX pal=%u bootpal=%u "
+            "handoff=%u itlb_cm=%u prev=%08X r0=%llX r16=%llX "
+            "r17=%llX r18=%llX r19=%llX r20=%llX r21=%llX "
+            "r26=%llX r27=%llX sp=%llX\n",
+            (unsigned long long) PC, pal_mode,
+            mikasa_srm_bootstrap_active (),
+            mikasa_srm_os_handoff_active (), itlb_cm, prev,
+            (unsigned long long) R[0], (unsigned long long) R[16],
+            (unsigned long long) R[17], (unsigned long long) R[18],
+            (unsigned long long) R[19], (unsigned long long) R[20],
+            (unsigned long long) R[21], (unsigned long long) R[26],
+            (unsigned long long) R[27], (unsigned long long) R[30]);
+        mikasa_halt_trace++;
+        }
     sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
         "EV4PAL dispatch inst fnc=%u pc=%016llX\n",
         fnc, (unsigned long long) PC);

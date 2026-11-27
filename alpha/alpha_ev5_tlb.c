@@ -50,6 +50,7 @@
 
 #include "alpha_defs.h"
 #include "alpha_ev5_defs.h"
+#include <stdlib.h>
 
 #define ITLB_SORT       qsort (itlb, ITLB_SIZE, sizeof (TLBENT), &tlb_comp);
 #define DTLB_SORT       qsort (dtlb, DTLB_SIZE, sizeof (TLBENT), &tlb_comp);
@@ -76,6 +77,11 @@ uint32 cm_macc = ACC_M (MODE_K);
 
 extern t_uint64 p1;
 extern jmp_buf save_env;
+extern uint32 cpu_model;
+extern t_bool mikasa_sysboot_translate_bootstrap_va (t_uint64 va,
+    t_uint64 *pa);
+extern t_bool mikasa_sysboot_translate_vms_sp32_va (t_uint64 va,
+    t_uint64 *pa);
 
 uint32 mm_exc (uint32 macc);
 void tlb_inval (TLBENT *tlbp);
@@ -130,6 +136,7 @@ t_uint64 trans_i (t_uint64 va)
 uint32 va_sext = VA_GETSEXT (va);
 uint32 vpn = VA_GETVPN (va);
 TLBENT *tlbp;
+t_uint64 pa;
 
 if ((va_sext != 0) && (va_sext != VA_M_SEXT))           /* invalid virt addr? */
     ABORT1 (va, EXC_BVA + EXC_E);
@@ -141,11 +148,20 @@ if ((itlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE)) {
     if (itlb_cm != MODE_K) ABORT1 (va, EXC_ACV + EXC_E);
     return (va & SP32_MASK);                            /* 32b superpage? */
     }
-if (!(tlbp = itlb_lookup (vpn)))                        /* lookup vpn; miss? */
+if (!(tlbp = itlb_lookup (vpn))) {                      /* lookup vpn; miss? */
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        mikasa_sysboot_translate_bootstrap_va (va, &pa))
+        return pa;
     ABORT1 (va, EXC_TBM + EXC_E);                       /* abort reference */
-if (cm_eacc & ~tlbp->pte)                               /* check access */
+    }
+if (cm_eacc & ~tlbp->pte) {                             /* check access */
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        ((tlbp->pte & PTE_V) == 0) &&
+        mikasa_sysboot_translate_bootstrap_va (va, &pa))
+        return pa;
     ABORT1 (va, mm_exc (cm_eacc & ~tlbp->pte) | EXC_E);
-return PHYS_ADDR (tlbp->pfn, va);                       /* return phys addr */
+    }
+return TLB_PHYS_ADDR (tlbp, va);                        /* return phys addr */
 }
 
 t_uint64 trans_d (t_uint64 va, uint32 acc)
@@ -153,6 +169,7 @@ t_uint64 trans_d (t_uint64 va, uint32 acc)
 uint32 va_sext = VA_GETSEXT (va);
 uint32 vpn = VA_GETVPN (va);
 TLBENT *tlbp;
+t_uint64 pa;
 
 if ((va_sext != 0) && (va_sext != VA_M_SEXT))           /* invalid virt addr? */
     ABORT1 (va, EXC_BVA + MM_RW (acc));
@@ -162,13 +179,34 @@ if ((dtlb_spage & SPEN_43) && (VPN_GETSP43 (vpn) == 2)) {
     }
 if ((dtlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE)) {
     if (dtlb_cm != MODE_K) ABORT1 (va, EXC_ACV + MM_RW (acc));
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        (getenv ("MIKASA_TRACE_SP32_TRANSLATE") != NULL) &&
+        ((va >= 0xFFFFFFFF80814000ULL) &&
+        (va < 0xFFFFFFFF80814200ULL))) {
+        fprintf (stderr,
+            "MIKASA SP32 trans_d va=%llX acc=%X sp32_pa=%llX\n",
+            (unsigned long long) va, acc,
+            (unsigned long long) (va & SP32_MASK));
+        }
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        mikasa_sysboot_translate_vms_sp32_va (va, &pa))
+        return pa;
     return (va & SP32_MASK);                            /* 32b superpage? */
     }
-if (!(tlbp = dtlb_lookup (vpn)))                        /* lookup vpn; miss? */
+if (!(tlbp = dtlb_lookup (vpn))) {                      /* lookup vpn; miss? */
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        mikasa_sysboot_translate_bootstrap_va (va, &pa))
+        return pa;
     ABORT1 (va, EXC_TBM + MM_RW (acc));                 /* abort reference */
-if (acc & ~tlbp->pte)                                   /* check access */
+    }
+if (acc & ~tlbp->pte) {                                 /* check access */
+    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        ((tlbp->pte & PTE_V) == 0) &&
+        mikasa_sysboot_translate_bootstrap_va (va, &pa))
+        return pa;
     ABORT1 (va, mm_exc (acc & ~tlbp->pte) | MM_RW (acc));
-return PHYS_ADDR (tlbp->pfn, va);                       /* return phys addr */
+    }
+return TLB_PHYS_ADDR (tlbp, va);                        /* return phys addr */
 }
 
 /* Generate a memory management error code, based on the access check bits not
@@ -196,8 +234,39 @@ void tlb_is (t_uint64 va, uint32 flags)
 uint32 va_sext = VA_GETSEXT (va);
 uint32 vpn = VA_GETVPN (va);
 TLBENT *itlbp, *dtlbp;
+uint32 i;
+uint32 did_inval;
 
 if ((va_sext != 0) && (va_sext != VA_M_SEXT)) return;
+if (flags & TLB_CA) {
+    if (flags & TLB_CI) {
+        did_inval = 0;
+        for (i = 0; i < ITLB_SIZE; i++) {
+            if (((vpn ^ itlb[i].tag) & ~((uint32) itlb[i].gh_mask)) == 0) {
+                tlb_inval (&itlb[i]);
+                did_inval = 1;
+                }
+            }
+        if (did_inval) {
+            tlb_inval (&i_mini_tlb);
+            ITLB_SORT;
+            }
+        }
+    if (flags & TLB_CD) {
+        did_inval = 0;
+        for (i = 0; i < DTLB_SIZE; i++) {
+            if (((vpn ^ dtlb[i].tag) & ~((uint32) dtlb[i].gh_mask)) == 0) {
+                tlb_inval (&dtlb[i]);
+                did_inval = 1;
+                }
+            }
+        if (did_inval) {
+            tlb_inval (&d_mini_tlb);
+            DTLB_SORT;
+            }
+        }
+    return;
+    }
 if ((flags & TLB_CI) && (itlbp = itlb_lookup (vpn))) {
     tlb_inval (itlbp);
     tlb_inval (&i_mini_tlb);
@@ -330,6 +399,7 @@ return NULL;
 
 TLBENT *dtlb_load (uint32 vpn, t_uint64 l3pte)
 {
+static uint32 mikasa_spt_tail_trace = 0;
 uint32 i, gh;
 
 for (i = 0; i < DTLB_SIZE; i++) {
@@ -343,6 +413,19 @@ for (i = 0; i < DTLB_SIZE; i++) {
         tlbp->asn = dtlb_asn;
         gh = PTE_GETGH (tlbp->pte);
         tlbp->gh_mask = (1u << (3 * gh)) - 1;
+        if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+            (mikasa_spt_tail_trace < 256) &&
+            (getenv ("MIKASA_TRACE_SPT_TLB") != NULL) &&
+            (VPN_GETSP32 (vpn) == 0x1FFE) &&
+            (vpn >= 0x3FFFFF00u)) {
+            sim_printf (
+                "MIKASA SPT-TLB dtlb_load vpn=%X pte=%llX stored_pte=%X "
+                "pfn=%X asn=%X spage=%X cm=%u gh=%u mask=%X slot=%u\n",
+                vpn, (unsigned long long) l3pte, tlbp->pte, tlbp->pfn,
+                dtlb_asn, dtlb_spage, dtlb_cm, gh, tlbp->gh_mask,
+                tlbp->idx);
+            mikasa_spt_tail_trace++;
+            }
         tlb_inval (&d_mini_tlb);
         DTLB_SORT;
         return tlbp;
