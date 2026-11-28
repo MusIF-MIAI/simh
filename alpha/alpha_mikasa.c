@@ -53643,7 +53643,7 @@ if ((va_sext != 0) && (va_sext != VA_M_SEXT))
 if ((dtlb_spage & SPEN_43) && (VPN_GETSP43 (vpn) == 2)) {
     if (dtlb_cm != MODE_K)
         return FALSE;
-    spa = addr & SP43_MASK;
+    spa = alpha_sp43_address (addr);
     }
 else if ((dtlb_spage & SPEN_32) &&
     (VPN_GETSP32 (vpn) == MIKASA_VMS_SYSVA_SP32)) {

@@ -130,7 +130,7 @@ uint32 exc, pfn;
 if ((va_sext != 0) && (va_sext != VA_M_SEXT))           /* invalid virt addr? */
     return M64;
 if ((dtlb_spage & SPEN_43) && (VPN_GETSP43 (vpn) == 2))
-    return (va & SP43_MASK);                            /* 43b superpage? */
+    return alpha_sp43_address (va);
 if ((dtlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE))
     return (va & SP32_MASK);                            /* 32b superpage? */
 if ((tlbp = dtlb_lookup (vpn)))                         /* try TLB */

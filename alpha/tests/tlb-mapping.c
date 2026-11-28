@@ -58,6 +58,10 @@ static void check_mapping (TLBENT *(*load)(uint32, t_uint64),
 
 int main (void)
 {
+    cpu_model = ALPHA_MODEL_MIKASA_4_266;
+    assert (alpha_sp43_address (0xFFFFFCFF12345678ULL) == 0x312345678ULL);
+    cpu_model = ALPHA_MODEL_500AU;
+    assert (alpha_sp43_address (0xFFFFFCFF12345678ULL) == 0xFF12345678ULL);
     check_mapping (itlb_load, itlb_lookup, itlb_set_asn, TLB_CI);
     check_mapping (dtlb_load, dtlb_lookup, dtlb_set_asn, TLB_CD);
     return 0;

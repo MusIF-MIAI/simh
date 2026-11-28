@@ -131,6 +131,13 @@ DEVICE tlb_dev = {
         pa      =       translation buffer index
 */
 
+/* EV4 passes VA<33:0> to the bus. EV5 has 40 physical address bits. */
+t_uint64 alpha_sp43_address (t_uint64 va)
+{
+return va & ((cpu_model == ALPHA_MODEL_MIKASA_4_266) ?
+    0x3FFFFFFFFULL : SP43_MASK);
+}
+
 t_uint64 trans_i (t_uint64 va)
 {
 uint32 va_sext = VA_GETSEXT (va);
@@ -142,7 +149,7 @@ if ((va_sext != 0) && (va_sext != VA_M_SEXT))           /* invalid virt addr? */
     ABORT1 (va, EXC_BVA + EXC_E);
 if ((itlb_spage & SPEN_43) && VPN_GETSP43 (vpn) == 2) { /* 43b superpage? */
     if (itlb_cm != MODE_K) ABORT1 (va, EXC_ACV + EXC_E);
-    return (va & SP43_MASK);
+    return alpha_sp43_address (va);
     }
 if ((itlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE)) {
     if (itlb_cm != MODE_K) ABORT1 (va, EXC_ACV + EXC_E);
@@ -175,7 +182,7 @@ if ((va_sext != 0) && (va_sext != VA_M_SEXT))           /* invalid virt addr? */
     ABORT1 (va, EXC_BVA + MM_RW (acc));
 if ((dtlb_spage & SPEN_43) && (VPN_GETSP43 (vpn) == 2)) {
     if (dtlb_cm != MODE_K) ABORT1 (va, EXC_ACV + MM_RW (acc));
-    return (va & SP43_MASK);                            /* 43b superpage? */
+    return alpha_sp43_address (va);
     }
 if ((dtlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE)) {
     if (dtlb_cm != MODE_K) ABORT1 (va, EXC_ACV + MM_RW (acc));

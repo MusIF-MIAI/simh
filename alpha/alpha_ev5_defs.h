@@ -425,6 +425,7 @@ TLBENT *itlb_load (uint32 vpn, t_uint64 pte);
 t_uint64 itlb_read (void);
 void dtlb_set_asn (uint32 asn);
 void dtlb_set_cm (uint32 mode);
+t_uint64 alpha_sp43_address (t_uint64 va);
 void dtlb_set_spage (uint32 spage);
 TLBENT *dtlb_lookup (uint32 vpn);
 TLBENT *dtlb_load (uint32 vpn, t_uint64 pte);

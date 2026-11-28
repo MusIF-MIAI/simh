@@ -1242,8 +1242,8 @@ switch (idx) {
     case 14:                                            /* ABOX_CTL */
         ev4_state.abox_ipr_raw[14] = val;
         ev5_mcsr = ((uint32) val) & MCSR_RW;
-        dtlb_set_spage ((((uint32) val) & EV4_ABOX_M_SPE_1 ? SPEN_43 : 0) |
-            (((uint32) val) & EV4_ABOX_M_SPE_2 ? SPEN_32 : 0));
+        dtlb_set_spage ((((uint32) val) & EV4_ABOX_M_SPE_1 ? SPEN_32 : 0) |
+            (((uint32) val) & EV4_ABOX_M_SPE_2 ? SPEN_43 : 0));
         break;
 
     case 2:                                             /* DTB_PTE */
