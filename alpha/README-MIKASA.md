@@ -11,13 +11,15 @@ read-only. At the SRM prompt enter `boot dka0 -fl 0,10000`. The June checkout
 reproducibly reaches SYSTEM_PRIMITIVES_MIN.EXE and reports SYSBOOT-E-LDFAIL
 with status 0013809A before halting at PC 14E40.
 
-To compare with selected guest-specific assists disabled, enter
-`SET MIKASA REFERENCEBOOT` before the profile's `BOOT CPU`.
-`SHOW MIKASA REFERENCEBOOT` displays the current and requested settings.
-This comparison disables selected SYSBOOT pre-instruction, memory translation,
-file, and instruction-fetch assists. Host PAL and firmware callbacks still run.
-In this configuration the recovered image reports status 00000910 while loading
-ALPHAVMSSYS.PAR. Capture the serial console and instruction history for each run.
+The debug and writable profiles select `SET MIKASA REFERENCEBOOT` before
+`BOOT CPU`. SRM starts APB, which prepares the file cache, passes its virtual
+address to SYSBOOT, and keeps that mapping across the transfer. The comparison
+disables selected SYSBOOT pre-instruction, memory translation, file and
+instruction-fetch assists. SYSBOOT reads ALPHAVMSSYS.PAR and reports
+`%SYSBOOT-F-ALOSPT` for NPAGEVIR (status 00000124, halt PC 23AB0).
+Host PAL and firmware callbacks still run. For the
+previous assisted configuration, enter `DO alpha/mikasa-fermi-debug.ini historical`
+at the simulator prompt. Capture console output and CPU history separately.
 
 For persistent writes use
 `python3 alpha/tools/mikasa_work_disks.py /path/to/fermi-overlays` on Linux.

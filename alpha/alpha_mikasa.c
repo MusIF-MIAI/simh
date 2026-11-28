@@ -62607,6 +62607,15 @@ if (!ADDR_IS_MEM (mikasa_boot_secondary_base_pa +
     mikasa_boot_reserved_size - 1))
     return FALSE;
 
+if (mikasa_reference_boot_active) {
+    /* APB calls the low SYSBOOT entry and keeps its own argument, cache,
+       bitmap and I/O pages mapped in the high bootstrap window. */
+    PC = mikasa_boot_secondary_entry_va & ~((t_uint64) 3);
+    pc_align = (uint32) (mikasa_boot_secondary_entry_va & 3);
+    mikasa_set_boot_state (MIKASA_BOOT_STATE_SYSBOOT_RUNNING);
+    return TRUE;
+    }
+
 mikasa_set_boot_state (MIKASA_BOOT_STATE_SYSBOOT_HANDOFF);
 if (!mikasa_init_apb_pfnmap ())
     sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
