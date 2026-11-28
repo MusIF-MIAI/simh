@@ -52824,7 +52824,9 @@ WritePQ (hwrpb_pa + HWRPB_CRB_OFFSET_OFF, MIKASA_CRB_OFF);
 WritePQ (hwrpb_pa + 0x0C8, MIKASA_MDDT_OFF);
 WritePQ (hwrpb_pa + 0x0D0, 0);
 WritePQ (hwrpb_pa + 0x0D8, 0);
-WritePQ (hwrpb_pa + 0x110, MIKASA_SWRPB_VA);
+/* APB installs the SWRPB and SYSBOOT relocates it into system space. */
+if (!mikasa_reference_boot_active)
+    WritePQ (hwrpb_pa + 0x110, MIKASA_SWRPB_VA);
 
 WritePQ (proc_pa + 0x000, ksp);
 WritePQ (proc_pa + 0x020, ptbr >> VA_N_OFF);

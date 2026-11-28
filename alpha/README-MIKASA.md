@@ -21,10 +21,11 @@ In the reference boot, SYSBOOT allocates NPAGEVIR, loads SYS$PUBLIC_VECTORS
 and SYS$BASE_IMAGE, and initializes the primary CPU database and kernel stack.
 SYSBOOT scans the remapped directory cache, loads SYS$CNBTDRIVER.EXE and
 transfers control to EXEC_INIT. OpenVMS V6.2 builds its PFN database,
-deletes the bootstrap VA space and initializes the boot driver. The next
-QIO requests 512 bytes from LBN 0x3FF14F at VA 0x81011500 while loading
-EXCEPTION.EXE. EXEC_INIT reports LOADERR with status 00000870 and halts at
-PC FFFFFFFF83ED0878.
+deletes the bootstrap VA space and initializes the boot driver. The guest retains its relocated SWRPB and loads EXCEPTION.EXE and subsequent
+executive images. During IOCONFIG it reports missing EISA configuration.
+The simulator then stops on a zero PAL dispatch entry at IPL 3, with
+PC FFFFFFFF80039470 after MTPR_IPL. Set MIKASA_TRACE_PAL_STOP=1 to capture
+the dispatch state.
 
 Run `BIN/alpha alpha/tests/signed-compare.ini` to check the CPU comparisons
 used to traverse directories in system space. For the previous assisted
