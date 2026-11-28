@@ -1876,6 +1876,8 @@ static const uint32 mikasa_ast_pri[16] = {
     0, MODE_K, MODE_E, MODE_K, MODE_S, MODE_K, MODE_E, MODE_K,
     MODE_U, MODE_K, MODE_E, MODE_K, MODE_S, MODE_K, MODE_E, MODE_K
     };
+static t_bool mikasa_reference_boot_requested = FALSE;
+static t_bool mikasa_reference_boot_active = FALSE;
 static t_bool mikasa_srm_bootstrap_pal = FALSE;
 static t_bool mikasa_srm_os_handoff = FALSE;
 static MIKASA_BOOT_STATE mikasa_boot_state = MIKASA_BOOT_STATE_IDLE;
@@ -2981,7 +2983,31 @@ REG mikasa_reg[] = {
     { NULL }
     };
 
+static t_stat mikasa_set_reference_boot (UNIT *uptr, int32 val,
+    CONST char *cptr, void *desc)
+{
+if (cptr != NULL)
+    return SCPE_ARG;
+mikasa_reference_boot_requested = (val != 0);
+return SCPE_OK;
+}
+
+static t_stat mikasa_show_reference_boot (FILE *st, UNIT *uptr, int32 val,
+    CONST void *desc)
+{
+fprintf (st, "reference boot %s, next BOOT CPU %s\n",
+    mikasa_reference_boot_active ? "active" : "inactive",
+    mikasa_reference_boot_requested ? "enabled" : "disabled");
+return SCPE_OK;
+}
+
 MTAB mikasa_mod[] = {
+    { MTAB_XTD|MTAB_VDV|MTAB_NMO, 1, "REFERENCEBOOT", "REFERENCEBOOT",
+      &mikasa_set_reference_boot, &mikasa_show_reference_boot, NULL,
+      "Bypass selected guest boot assists on the next BOOT CPU" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "NOREFERENCEBOOT",
+      &mikasa_set_reference_boot, NULL, NULL,
+      "Use the normal guest boot path on the next BOOT CPU" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, "ROM", "ROM",
       &mikasa_set_rom, NULL, NULL,
       "Load a Mikasa SRM LFU ROM or AXPbox decompressed ROM image" },
@@ -3015,7 +3041,7 @@ static t_bool mikasa_sysboot_guest_fs_assists_enabled (void)
 {
 const char *value = getenv ("MIKASA_SYSBOOT_GUEST_FS_ASSISTS");
 
-return (value != NULL) &&
+return !mikasa_reference_boot_active && (value != NULL) &&
     ((strcmp (value, "1") == 0) ||
      (strcmp (value, "true") == 0) ||
      (strcmp (value, "TRUE") == 0) ||
@@ -9512,6 +9538,8 @@ t_uint64 off;
 t_uint64 shadow;
 t_bool dispatch_pc;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((dat != NULL) &&
     (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     (VA_GETSEXT (va) == 0) &&
@@ -21447,6 +21475,8 @@ uint32 i;
 uint32 mirrored_pages = 0;
 static uint32 trace_count = 0;
 
+if (mikasa_reference_boot_active)
+    return;
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     !(dtlb_spage & SPEN_32) || (size == 0))
     return;
@@ -21935,6 +21965,8 @@ t_uint64 off;
 t_uint64 end;
 t_bool interesting;
 
+if (mikasa_reference_boot_active)
+    return;
 if ((mikasa_boot_secondary_base_pa == 0) ||
     (pa < mikasa_boot_secondary_base_pa) ||
     (pa >= (mikasa_boot_secondary_base_pa + mikasa_boot_reserved_size)))
@@ -22198,6 +22230,8 @@ uint32 cursor_l;
 
 mikasa_trace_openvms_base_state_write (va, pa, size);
 mikasa_trace_message_routines_table_write (va, pa, size);
+if (mikasa_reference_boot_active)
+    return;
 if ((base == 0) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (size == 0) ||
@@ -22996,6 +23030,8 @@ static uint32 exec_init_lp_trace = 0;
 static uint32 exec_init_initcall_trace = 0;
 static uint32 spm_pdsc_read_trace = 0;
 
+	if (mikasa_reference_boot_active)
+	    return FALSE;
 	if ((pa == NULL) ||
 	    (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING))
 	    return FALSE;
@@ -23365,6 +23401,8 @@ t_uint64 map_pa;
 t_uint64 old_pa;
 static uint32 redirect_trace = 0;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((pa == NULL) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (mikasa_boot_secondary_base_pa == 0) ||
@@ -23400,6 +23438,8 @@ t_uint64 map_pa;
 t_uint64 old_pa;
 static uint32 redirect_trace = 0;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((pa == NULL) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (VA_GETSEXT (va) != 0))
@@ -23540,6 +23580,8 @@ t_uint64 r2_va = R[2] & M64;
 t_bool alias_ok;
 static uint32 redirect_trace = 0;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((pa == NULL) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (VA_GETSEXT (va) != 0) ||
@@ -23587,6 +23629,8 @@ t_uint64 low_va = va & M32;
 const t_uint64 legacy_pfnmap_va = 0x8000;
 static uint32 redirect_trace = 0;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((pa == NULL) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (bitmap_bytes == 0))
@@ -24546,6 +24590,8 @@ t_uint64 dst_va = dat & M64;
 t_uint64 dst_pa;
 
 (void) pa;
+if (mikasa_reference_boot_active)
+    return;
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (size != sizeof (t_uint64)) ||
     (va != 0xD560) ||
@@ -43736,6 +43782,11 @@ t_bool dbg_pal = sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_PAL) != 0);
 t_bool dbg_boot = sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) != 0);
 t_bool dbg_io = sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_IO) != 0);
 
+/* Compare SYSBOOT execution using instructions in translated guest RAM. */
+if (mikasa_reference_boot_active &&
+    (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING))
+    return FALSE;
+
 pa = pa & ~((t_uint64) 3);
 if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     (PC == 0x12C40))
@@ -46644,6 +46695,7 @@ if (path != NULL) {
     mikasa_rom_path[sizeof (mikasa_rom_path) - 1] = 0;
     }
 mikasa_rom_loaded = TRUE;
+mikasa_reference_boot_active = FALSE;
 mikasa_prepare_rom_cpu (pc, palbase);
 return;
 }
@@ -46919,6 +46971,7 @@ if (!mikasa_rom_loaded)
     return sim_messagef (SCPE_UNATT,
         "MIKASA: ROM not loaded; use SET MIKASA ROM=<path>\n");
 mikasa_direct_apb = FALSE;
+mikasa_reference_boot_active = mikasa_reference_boot_requested;
 mikasa_prepare_rom_cpu (mikasa_rom_pc, mikasa_rom_palbase);
 sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
     "Starting Mikasa SRM ROM from %s: PC=%08llX PALBASE=%08llX\n",
@@ -47148,7 +47201,8 @@ if ((state == MIKASA_BOOT_STATE_IDLE) ||
     }
 mikasa_boot_state = state;
 mikasa_sysboot_pre_instruction_enabled =
-    (state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ? 1u : 0u;
+    (state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
+    !mikasa_reference_boot_active;
 return;
 }
 
@@ -48936,6 +48990,8 @@ t_uint64 slot_end_va;
 t_uint64 cur_slot_va;
 t_bool trace_nospts = (getenv ("MIKASA_TRACE_NOSPTS") != NULL);
 
+if (mikasa_reference_boot_active)
+    return;
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) || (size == 0))
     return;
 map_va = mikasa_vms_canonical_system_va (va);
@@ -51517,6 +51573,8 @@ t_uint64 pa_page;
 t_uint64 last_va_page;
 uint32 i;
 
+if (mikasa_reference_boot_active)
+    return;
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (size == 0) || (VA_GETSEXT (va) != 0) ||
     (va >= MIKASA_BOOT_LOW_IDENTITY_END) || !ADDR_IS_MEM (pa))
@@ -51672,6 +51730,8 @@ t_bool mikasa_protect_sysboot_low_alias_write (t_uint64 va, t_uint64 pa,
 t_uint64 alias_va;
 t_bool image_alias = FALSE;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((size == 0) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     !ADDR_IS_MEM (pa))
@@ -52021,6 +52081,8 @@ return FALSE;
 
 t_bool mikasa_sysboot_translate_bootstrap_va (t_uint64 va, t_uint64 *pa)
 {
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((pa == NULL) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (VA_GETSEXT (va) != 0) ||
@@ -52036,6 +52098,8 @@ t_uint64 map_va;
 t_uint64 pte;
 t_bool trace;
 
+if (mikasa_reference_boot_active)
+    return FALSE;
 if ((pa == NULL) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     !(dtlb_spage & SPEN_32))
@@ -59138,6 +59202,8 @@ void mikasa_sysboot_materialize_allocmap_pointer (t_uint64 va, t_uint64 pa,
 t_uint64 end_va;
 t_uint64 ptr_pa;
 
+if (mikasa_reference_boot_active)
+    return;
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (size == 0) ||
     (mikasa_boot_secondary_base_pa == 0) ||
@@ -70167,6 +70233,7 @@ t_uint64 rebased_sp;
 uint32 cluster = 0;
 
 mikasa_direct_apb = TRUE;
+mikasa_reference_boot_active = FALSE;
 mikasa_srm_bootstrap_pal = FALSE;
 mikasa_srm_os_handoff = FALSE;
 mikasa_set_boot_state (MIKASA_BOOT_STATE_APB_RUNNING);
@@ -70388,6 +70455,7 @@ mikasa_irq_mask = 0;
 mikasa_irq_summary = 0;
 sim_cancel (&mikasa_unit);
 mikasa_direct_apb = FALSE;
+mikasa_reference_boot_active = FALSE;
 mikasa_srm_bootstrap_pal = FALSE;
 mikasa_srm_os_handoff = FALSE;
 mikasa_set_boot_state (MIKASA_BOOT_STATE_IDLE);
