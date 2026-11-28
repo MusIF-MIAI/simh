@@ -15,9 +15,14 @@ The debug and writable profiles select `SET MIKASA REFERENCEBOOT` before
 `BOOT CPU`. SRM starts APB, which prepares the file cache, passes its virtual
 address to SYSBOOT, and keeps that mapping across the transfer. The comparison
 disables selected SYSBOOT pre-instruction, memory translation, file and
-instruction-fetch assists. SYSBOOT reads ALPHAVMSSYS.PAR and reports
-`%SYSBOOT-F-ALOSPT` for NPAGEVIR (status 00000124, halt PC 23AB0).
-Host PAL and firmware callbacks still run. For the
+instruction-fetch assists. Host PAL and firmware callbacks still run.
+
+In the reference boot, SYSBOOT allocates NPAGEVIR, loads SYS$PUBLIC_VECTORS
+and SYS$BASE_IMAGE, and initializes the primary CPU database and kernel stack.
+After remapping the file cache, it reports FILENOTLOC for SYS$CNBTDRIVER.EXE
+and LDFAIL with status 00000910 (halt PC 16F60). On DKA0 the SYS$LDR
+directory block at LBN 0x434B63 contains version 1, FID (205,1,0).
+For the
 previous assisted configuration, enter `DO alpha/mikasa-fermi-debug.ini historical`
 at the simulator prompt. Capture console output and CPU history separately.
 

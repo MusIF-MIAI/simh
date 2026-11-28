@@ -48152,6 +48152,33 @@ if (heap_pages < MIKASA_CONSOLE_CB_PAGES)
 return (mem_pages - heap_pages) * MIKASA_PAGE_SIZE;
 }
 
+/* SRM supplies the active PTBR in its START block. The tables can live
+   outside the simulator's reserved bootstrap page-table arena. */
+static void mikasa_reserve_srm_tables (MIKASA_BOOT_RESERVATION *resv,
+    uint32 max_resv, uint32 *count)
+{
+t_uint64 root = mikasa_boot_l1_pt_pa;
+uint32 i, j;
+
+if (!mikasa_srm_bootstrap_pal || !mikasa_pal_valid_phys (root, MIKASA_PAGE_SIZE))
+    return;
+mikasa_add_boot_reservation (resv, max_resv, count, root, MIKASA_PAGE_SIZE,
+    HWRPB_PMR_USAGE_CONSOLE, "srm-root");
+for (i = 0; i <= VA_M_LVL; i++) {
+    t_uint64 l2;
+    if (!mikasa_pte_to_pa (ReadPQ (root + i * 8), 0, &l2) || l2 == root)
+        continue;
+    mikasa_add_boot_reservation (resv, max_resv, count, l2, MIKASA_PAGE_SIZE,
+        HWRPB_PMR_USAGE_CONSOLE, "srm-l2");
+    for (j = 0; j <= VA_M_LVL; j++) {
+        t_uint64 l3;
+        if (mikasa_pte_to_pa (ReadPQ (l2 + j * 8), 0, &l3))
+            mikasa_add_boot_reservation (resv, max_resv, count, l3,
+                MIKASA_PAGE_SIZE, HWRPB_PMR_USAGE_CONSOLE, "srm-l3");
+        }
+    }
+}
+
 static uint32 mikasa_build_boot_reservations (
     MIKASA_BOOT_RESERVATION *resv, uint32 max_resv,
     t_uint64 pfn_bitmap_bytes, t_uint64 sysboot_allocmap_bytes,
@@ -48168,6 +48195,7 @@ t_uint64 filecache_bytes = 0;
 
 if ((resv == NULL) || (max_resv == 0))
     return 0;
+mikasa_reserve_srm_tables (resv, max_resv, &count);
 mikasa_add_boot_reservation (resv, max_resv, &count, MIKASA_PT_SPACE_PA,
     MIKASA_PT_SPACE_SIZE, HWRPB_PMR_USAGE_CONSOLE, "boot-pt");
 mikasa_add_boot_reservation (resv, max_resv, &count,
@@ -48213,6 +48241,11 @@ else if (mikasa_boot_reserved_size != 0)
     mikasa_add_boot_reservation (resv, max_resv, &count,
         mikasa_boot_image_pa, mikasa_boot_reserved_size,
         HWRPB_PMR_USAGE_CONSOLE, "boot-image");
+/* The SRM read callback stages the secondary image here. Advertise the
+   arena before APB copies the firmware memory descriptors into its bitmap. */
+if (mikasa_srm_bootstrap_pal)
+    mikasa_add_boot_reservation (resv, max_resv, &count, MIKASA_SYSBOOT_LOAD_PA,
+        MIKASA_BOOT_RESERVED_SIZE, HWRPB_PMR_USAGE_CONSOLE, "sysboot-staging");
 if ((mikasa_apb_zero_load_pa != 0) && (mikasa_apb_zero_load_size != 0))
     mikasa_add_boot_reservation (resv, max_resv, &count,
         mikasa_apb_zero_load_pa, mikasa_apb_zero_load_size,
@@ -53715,7 +53748,9 @@ t_uint64 legacy_pa;
 if (!mikasa_apb_pfnmap_byte_pa (index, &pa))
     return FALSE;
 mikasa_write_phys_byte (pa, val);
-if (index >= MIKASA_APB_LEGACY_PFNMAP_BYTES)
+/* APB owns its Alpha-page bitmap. The console map counts 512-byte
+   pagelets, so its bits describe different physical addresses. */
+if (mikasa_reference_boot_active || index >= MIKASA_APB_LEGACY_PFNMAP_BYTES)
     return TRUE;
 if (!mikasa_apb_translate_va (MIKASA_APB_PFNMAP_VA + index, cm_wacc,
     &legacy_pa))
