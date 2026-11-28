@@ -3,6 +3,27 @@
 This directory now contains the first SIMH bring-up slice for an
 AlphaServer 1000 4/266, DEC platform name Mikasa.
 
+## Reproducing the FERMI boot
+
+Build with `make alpha` and run `BIN/alpha RegisterSanityCheck`. Use
+`BIN/alpha alpha/mikasa-fermi-debug.ini` with the four original images attached
+read-only. At the SRM prompt enter `boot dka0 -fl 0,10000`. The June checkout
+reproducibly reaches SYSTEM_PRIMITIVES_MIN.EXE and reports SYSBOOT-E-LDFAIL
+with status 0013809A before halting at PC 14E40.
+
+To compare with selected guest-specific assists disabled, enter
+`SET MIKASA REFERENCEBOOT` before the profile's `BOOT CPU`.
+`SHOW MIKASA REFERENCEBOOT` displays the current and requested settings.
+This comparison disables selected SYSBOOT pre-instruction, memory translation,
+file, and instruction-fetch assists. Host PAL and firmware callbacks still run.
+In this configuration the recovered image reports status 00000910 while loading
+ALPHAVMSSYS.PAR. Capture the serial console and instruction history for each run.
+
+For persistent writes use
+`python3 alpha/tools/mikasa_work_disks.py /path/to/fermi-overlays` on Linux.
+The helper uses QEMU and FUSE to expose four persistent qcow2 overlays backed
+by the original captures. Add `--check` to check that the mounts work and exit.
+
 ## Current scope
 
 Implemented:
@@ -270,14 +291,11 @@ Not implemented yet:
   keeping SRM/VMS-sensitive INQUIRY, READ CAPACITY, READ/WRITE, MODE SENSE,
   VPD, and REQUEST SENSE behavior in the local shim until the common backend
   can match it.
-- Full Ethernet, VGA display/BIOS, full NVRAM, and multiprocessor support. A
-  DECchip 21040
-  PCI/CSR shell exists so firmware and OS probes see a plausible DEC Ethernet
-  device, including basic reset/status/run-state behavior, legacy Ethernet
-  Address ROM reads, CSR9 EEPROM/SROM reads, and minimal transmit-descriptor
-  ownership completion for SRM setup frames, but real packet I/O is not
-  implemented yet. The current Cirrus/VGA path is a probe shell, not a video
-  renderer.
+- Full SIA/media behavior, VGA rendering, full NVRAM, and multiprocessor
+  support remain under development. The DECchip 21040 supports descriptor DMA,
+  filtering, and frame exchange via the SIMH Ethernet backend. Run
+  `python3 alpha/tests/mikasa_tulip.py` to test it with two local UDP endpoints.
+  Verification with the OpenVMS network driver and DECnet on the LAN is pending.
 - A complete SRM-compatible firmware execution environment. The real SRM image
   now reaches the SRM `>>>` prompt and accepts serial input. Further firmware
   commands and OS boot still need validation.
