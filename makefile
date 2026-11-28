@@ -177,8 +177,8 @@ ifneq (3,${SIM_MAJOR})
     VIDEO_USEFUL = true
   endif
 endif
-# building the SEL32 networking can be used
-ifneq (,$(findstring sel32,${MAKECMDGOALS}))
+# SEL32 and Alpha can use networking support
+ifneq (,$(findstring sel32,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
 endif
 # building the PDP-7 needs video support
@@ -2224,8 +2224,8 @@ ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c \
     ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev4_ipr.c ${ALPHAD}/alpha_ev4_pal.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
     ${ALPHAD}/alpha_fpv.c ${ALPHAD}/alpha_io.c \
-    ${ALPHAD}/alpha_mikasa.c ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
-ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64
+    ${ALPHAD}/alpha_mikasa.c ${ALPHAD}/alpha_mikasa_eth.c ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
+ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT}
 
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
@@ -2887,7 +2887,7 @@ endif
 
 alpha : ${BIN}alpha${EXE}
 
-${BIN}alpha${EXE} : ${ALPHA} ${SIM} ${SCSI}
+${BIN}alpha${EXE} : ${ALPHA} ${SIM} ${SCSI} ${ALPHAD}/alpha_mikasa_eth.h makefile
 	${MKDIRBIN}
 	${CC} ${ALPHA} ${SIM} ${SCSI} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
 ifneq (,$(call find_test,${ALPHAD},alpha))

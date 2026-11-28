@@ -21,6 +21,7 @@
 */
 
 #include "alpha_defs.h"
+#include "alpha_mikasa_eth.h"
 #include "alpha_ev5_defs.h"
 #include "alpha_ev4_pal_defs.h"
 #include "alpha_ev4_state.h"
@@ -1017,6 +1018,21 @@ return enabled != 0;
 #define MIKASA_TULIP_DFLAG_ENDRING  0x0008u
 #define MIKASA_TULIP_DFLAG_CHAIN    0x0004u
 #define MIKASA_TULIP_DFLAG_TXINTR   0x0200u
+#define MIKASA_TULIP_DFLAG_TXLAST   0x0100u
+#define MIKASA_TULIP_DFLAG_TXFIRST  0x0080u
+#define MIKASA_TULIP_DFLAG_INVERSE  0x0040u
+#define MIKASA_TULIP_DFLAG_SETUP    0x0020u
+#define MIKASA_TULIP_DFLAG_HASCRC   0x0010u
+#define MIKASA_TULIP_DFLAG_NOPAD    0x0002u
+#define MIKASA_TULIP_DFLAG_HASH     0x0001u
+#define MIKASA_TULIP_DESC_ERROR     0x00008000u
+#define MIKASA_TULIP_DESC_CARRIER   0x00000400u
+#define MIKASA_TULIP_DESC_RXOVERFLOW 0x00000001u
+#define MIKASA_TULIP_DESC_RXMULTI   0x00000400u
+#define MIKASA_TULIP_DESC_RXFIRST   0x00000200u
+#define MIKASA_TULIP_DESC_RXLAST    0x00000100u
+#define MIKASA_TULIP_SETUP_BYTES    192u
+#define MIKASA_TULIP_DESC_BUDGET    256u
 #define MIKASA_TULIP_STS_TXS_MASK   0x00700000u
 #define MIKASA_TULIP_STS_TXS_STOP   0x00000000u
 #define MIKASA_TULIP_STS_TXS_SUSP   0x00600000u
@@ -1026,6 +1042,11 @@ return enabled != 0;
 #define MIKASA_TULIP_STS_RXS_SUSP   0x00080000u
 #define MIKASA_TULIP_STS_NORMAL     0x00010000u
 #define MIKASA_TULIP_STS_ABNORMAL   0x00008000u
+#define MIKASA_TULIP_STS_DMAERR     0x00002000u
+#define MIKASA_TULIP_STS_MASTERABORT 0x00800000u
+#define MIKASA_TULIP_STS_RXSTOPPED  0x00000100u
+#define MIKASA_TULIP_STS_TXSTOPPED  0x00000002u
+#define MIKASA_TULIP_STS_RXINTR     0x00000040u
 #define MIKASA_TULIP_STS_RXNOBUF    0x00000080u
 #define MIKASA_TULIP_STS_TXINTR     0x00000001u
 #define MIKASA_TULIP_STS_TXNOBUF    0x00000004u
@@ -1033,9 +1054,17 @@ return enabled != 0;
 #define MIKASA_TULIP_STS_IRQS       (MIKASA_TULIP_STS_NORMAL | \
                                       MIKASA_TULIP_STS_ABNORMAL | \
                                       MIKASA_TULIP_STS_RXNOBUF | \
+                                      MIKASA_TULIP_STS_RXINTR | \
+                                      MIKASA_TULIP_STS_RXSTOPPED | \
+                                      MIKASA_TULIP_STS_TXSTOPPED | \
+                                      MIKASA_TULIP_STS_DMAERR | \
                                       MIKASA_TULIP_STS_TXINTR | \
                                       MIKASA_TULIP_STS_TXNOBUF)
 #define MIKASA_TULIP_CMD_TXRUN      0x00002000u
+#define MIKASA_TULIP_CMD_LOOPMASK   0x00000C00u
+#define MIKASA_TULIP_CMD_LOOPBACK   0x00000400u
+#define MIKASA_TULIP_CMD_ALLMULTI   0x00000080u
+#define MIKASA_TULIP_CMD_PROMISC    0x00000040u
 #define MIKASA_TULIP_CMD_RXRUN      0x00000002u
 #define MIKASA_TULIP_IRQ            11
 #define MIKASA_TULIP_INTBIT         (1u << MIKASA_TULIP_IRQ)
@@ -2894,6 +2923,13 @@ static uint32 mikasa_tulip_tx_cur = 0;
 static uint32 mikasa_tulip_rx_base = 0;
 static uint32 mikasa_tulip_rx_cur = 0;
 static uint32 mikasa_tulip_desc_skip = 0;
+static ETH_PACK mikasa_tulip_tx_packet;
+static t_bool mikasa_tulip_tx_assembling = FALSE;
+static t_bool mikasa_tulip_tx_bad = FALSE;
+static t_bool mikasa_tulip_rx_suspended = FALSE;
+static uint8 mikasa_tulip_filter[MIKASA_TULIP_SETUP_BYTES];
+static uint32 mikasa_tulip_filter_mode = 0;
+static t_bool mikasa_tulip_filter_valid = FALSE;
 static uint32 mikasa_vga_cfg[MIKASA_PCI_CFG_DWORDS] = { 0 };
 static uint8 mikasa_vga_reg[0x20] = { 0 };
 static uint8 mikasa_vga_crtc_index = 0;
@@ -4751,43 +4787,248 @@ if (flags & MIKASA_TULIP_DFLAG_ENDRING)
 return desc + 16 + mikasa_tulip_desc_skip;
 }
 
+static t_bool mikasa_tulip_read_desc (uint32 desc, uint32 *status,
+    uint32 *ctl, uint32 *addr1, uint32 *addr2)
+{
+return mikasa_pci_dma_read_long (desc, status) &&
+    mikasa_pci_dma_read_long (desc + 4, ctl) &&
+    mikasa_pci_dma_read_long (desc + 8, addr1) &&
+    mikasa_pci_dma_read_long (desc + 12, addr2);
+}
+
+static void mikasa_tulip_raise (uint32 causes)
+{
+uint32 status = mikasa_tulip_reg_l (MIKASA_TULIP_CSR_STATUS);
+
+mikasa_tulip_set_l (MIKASA_TULIP_CSR_STATUS, status | causes);
+mikasa_tulip_update_irq ();
+}
+
+static void mikasa_tulip_dma_error (void)
+{
+mikasa_tulip_raise (MIKASA_TULIP_STS_ABNORMAL | MIKASA_TULIP_STS_DMAERR |
+    MIKASA_TULIP_STS_MASTERABORT);
+}
+
+static t_bool mikasa_tulip_copy_tx (uint32 addr, uint32 bytes)
+{
+uint32 i;
+ETH_PACK *packet = &mikasa_tulip_tx_packet;
+
+if (bytes > (sizeof (packet->msg) - packet->len)) {
+    mikasa_tulip_tx_bad = TRUE;
+    return TRUE;
+    }
+for (i = 0; i < bytes; i++)
+    if (!mikasa_pci_dma_read_byte (addr + i, &packet->msg[packet->len + i]))
+        return FALSE;
+packet->len += bytes;
+return TRUE;
+}
+
+static t_bool mikasa_tulip_match_address (const uint8 *entry, const uint8 *mac)
+{
+return (memcmp (entry, mac, 2) == 0) &&
+    (memcmp (entry + 4, mac + 2, 2) == 0) &&
+    (memcmp (entry + 8, mac + 4, 2) == 0);
+}
+
+static t_bool mikasa_tulip_accept (const uint8 *mac, uint32 cmd)
+{
+uint32 i;
+t_bool matched = FALSE;
+
+if ((cmd & MIKASA_TULIP_CMD_PROMISC) ||
+    ((cmd & MIKASA_TULIP_CMD_ALLMULTI) && (mac[0] & 1)))
+    return TRUE;
+if (!mikasa_tulip_filter_valid)
+    return FALSE;
+if (mikasa_tulip_filter_mode & MIKASA_TULIP_DFLAG_HASH) {
+    uint32 index;
+
+    if (!(mac[0] & 1) &&
+        !(mikasa_tulip_filter_mode & MIKASA_TULIP_DFLAG_INVERSE))
+        return mikasa_tulip_match_address (mikasa_tulip_filter + 156, mac);
+    index = (~eth_crc32 (0, mac, 6)) & 0x1FFu;
+    return (mikasa_tulip_filter[(index / 16) * 4 + ((index / 8) & 1)] &
+        (1u << (index & 7))) != 0;
+    }
+for (i = 0; i < MIKASA_TULIP_SETUP_BYTES; i += 12)
+    if (mikasa_tulip_match_address (mikasa_tulip_filter + i, mac)) {
+        matched = TRUE;
+        break;
+        }
+return matched != ((mikasa_tulip_filter_mode & MIKASA_TULIP_DFLAG_INVERSE) != 0);
+}
+
+static void mikasa_tulip_rx_missed (void)
+{
+uint32 missed = mikasa_tulip_reg_l (MIKASA_TULIP_CSR_MISSED);
+
+mikasa_tulip_set_l (MIKASA_TULIP_CSR_MISSED, (missed + 1) & 0x1FFFFu);
+mikasa_tulip_rx_suspended = TRUE;
+mikasa_tulip_set_l (MIKASA_TULIP_CSR_STATUS,
+    (mikasa_tulip_reg_l (MIKASA_TULIP_CSR_STATUS) & ~MIKASA_TULIP_STS_RXS_MASK) |
+    MIKASA_TULIP_STS_RXS_SUSP);
+mikasa_tulip_raise (MIKASA_TULIP_STS_RXNOBUF | MIKASA_TULIP_STS_ABNORMAL);
+}
+
+static t_bool mikasa_tulip_copy_rx (const ETH_PACK *packet, uint32 addr,
+    uint32 bytes, uint32 *offset)
+{
+uint32 i;
+
+if (bytes > (packet->crc_len - *offset))
+    bytes = packet->crc_len - *offset;
+for (i = 0; i < bytes; i++)
+    if (!mikasa_pci_dma_write_byte (addr + i, packet->msg[*offset + i]))
+        return FALSE;
+*offset += bytes;
+return TRUE;
+}
+
+void mikasa_tulip_receive (const ETH_PACK *packet)
+{
+uint32 desc, previous = 0, previous_status = 0, count, offset = 0;
+uint32 cmd = mikasa_tulip_reg_l (MIKASA_TULIP_CSR_CMD);
+
+if (!(cmd & MIKASA_TULIP_CMD_RXRUN) || packet->len < 6 ||
+    packet->crc_len != packet->len + ETH_CRC_SIZE ||
+    packet->crc_len > sizeof (packet->msg) ||
+    !mikasa_tulip_accept (packet->msg, cmd))
+    return;
+if (mikasa_tulip_rx_suspended || mikasa_tulip_rx_cur == 0) {
+    mikasa_tulip_rx_missed ();
+    return;
+    }
+desc = mikasa_tulip_rx_cur;
+for (count = 0; count < MIKASA_TULIP_DESC_BUDGET; count++) {
+    uint32 dstat, ctl, addr1, addr2;
+    uint32 result = offset == 0 ? MIKASA_TULIP_DESC_RXFIRST : 0;
+
+    if (!mikasa_tulip_read_desc (desc, &dstat, &ctl, &addr1, &addr2)) {
+        mikasa_tulip_dma_error ();
+        return;
+        }
+    if (!(dstat & MIKASA_TULIP_DESC_OWNER))
+        break;
+    if (!mikasa_tulip_copy_rx (packet, addr1, ctl & 0x7FFu, &offset) ||
+        (!(ctl & (MIKASA_TULIP_DFLAG_CHAIN << 22)) &&
+         !mikasa_tulip_copy_rx (packet, addr2, (ctl >> 11) & 0x7FFu,
+            &offset))) {
+        mikasa_tulip_dma_error ();
+        return;
+        }
+    if (offset == packet->crc_len) {
+        result |= MIKASA_TULIP_DESC_RXLAST | (packet->crc_len << 16);
+        if (packet->msg[0] & 1)
+            result |= MIKASA_TULIP_DESC_RXMULTI;
+        }
+    if (!mikasa_tulip_dma_write_l (desc, result)) {
+        mikasa_tulip_dma_error ();
+        return;
+        }
+    previous = desc;
+    previous_status = result;
+    desc = mikasa_tulip_next_desc (desc, ctl, addr2, mikasa_tulip_rx_base);
+    mikasa_tulip_rx_cur = desc;
+    if (result & MIKASA_TULIP_DESC_RXLAST) {
+        mikasa_tulip_raise (MIKASA_TULIP_STS_RXINTR | MIKASA_TULIP_STS_NORMAL);
+        return;
+        }
+    }
+if (previous != 0 &&
+    !mikasa_tulip_dma_write_l (previous, previous_status |
+        MIKASA_TULIP_DESC_RXLAST | MIKASA_TULIP_DESC_ERROR |
+        MIKASA_TULIP_DESC_RXOVERFLOW | (offset << 16)))
+    mikasa_tulip_dma_error ();
+mikasa_tulip_rx_missed ();
+}
+
+static uint32 mikasa_tulip_send_packet (uint32 flags, uint32 cmd)
+{
+ETH_PACK *packet = &mikasa_tulip_tx_packet;
+
+if (flags & MIKASA_TULIP_DFLAG_HASCRC) {
+    if (packet->len <= ETH_CRC_SIZE)
+        return MIKASA_TULIP_DESC_ERROR;
+    packet->len -= ETH_CRC_SIZE;
+    }
+if (mikasa_tulip_tx_bad || packet->len < 14 || packet->len > ETH_MAX_PACKET)
+    return MIKASA_TULIP_DESC_ERROR;
+if (!(flags & MIKASA_TULIP_DFLAG_NOPAD) && packet->len < ETH_MIN_PACKET) {
+    memset (packet->msg + packet->len, 0, ETH_MIN_PACKET - packet->len);
+    packet->len = ETH_MIN_PACKET;
+    }
+if ((cmd & MIKASA_TULIP_CMD_LOOPMASK) == MIKASA_TULIP_CMD_LOOPBACK) {
+    mikasa_eth_add_fcs (packet);
+    mikasa_tulip_receive (packet);
+    return 0;
+    }
+if (mikasa_eth_send (packet) != SCPE_OK)
+    return MIKASA_TULIP_DESC_ERROR | MIKASA_TULIP_DESC_CARRIER;
+return 0;
+}
+
 static void mikasa_tulip_process_tx (void)
 {
-uint32 status = mikasa_tulip_read_l (MIKASA_TULIP_CSR_STATUS);
-uint32 desc = mikasa_tulip_tx_cur ? mikasa_tulip_tx_cur : mikasa_tulip_tx_base;
-uint32 i;
-t_bool completed = FALSE;
+uint32 desc = mikasa_tulip_tx_cur;
+uint32 cmd = mikasa_tulip_reg_l (MIKASA_TULIP_CSR_CMD);
+uint32 count;
 
-if (desc == 0)
+if (!(cmd & MIKASA_TULIP_CMD_TXRUN) || (desc == 0))
     return;
-for (i = 0; i < 16; i++) {
-    uint32 dstat;
-    uint32 ctl;
-    uint32 addr2;
-    uint32 flags;
+for (count = 0; count < MIKASA_TULIP_DESC_BUDGET; count++) {
+    uint32 dstat, ctl, addr1, addr2, flags;
+    uint32 result = 0;
 
-    if (!mikasa_pci_dma_read_long (desc, &dstat) ||
-        !mikasa_pci_dma_read_long (desc + 4, &ctl) ||
-        !mikasa_pci_dma_read_long (desc + 12, &addr2))
-        break;
-    if ((dstat & MIKASA_TULIP_DESC_OWNER) == 0)
+    if (!mikasa_tulip_read_desc (desc, &dstat, &ctl, &addr1, &addr2)) {
+        mikasa_tulip_dma_error ();
+        return;
+        }
+    if (!(dstat & MIKASA_TULIP_DESC_OWNER))
         break;
     flags = ctl >> 22;
-    if (!mikasa_tulip_dma_write_l (desc, 0))
-        break;
-    completed = TRUE;
-    sim_debug (MIKASA_DBG_PCI, &mikasa_dev,
-        "TULIP TX desc %08X flags=%03X\n", desc, flags);
+    if (flags & (MIKASA_TULIP_DFLAG_SETUP | MIKASA_TULIP_DFLAG_TXFIRST)) {
+        memset (&mikasa_tulip_tx_packet, 0, sizeof (mikasa_tulip_tx_packet));
+        mikasa_tulip_tx_assembling = TRUE;
+        mikasa_tulip_tx_bad = FALSE;
+        }
+    if (mikasa_tulip_tx_assembling &&
+        (!mikasa_tulip_copy_tx (addr1, ctl & 0x7FFu) ||
+         (!(flags & MIKASA_TULIP_DFLAG_CHAIN) &&
+          !mikasa_tulip_copy_tx (addr2, (ctl >> 11) & 0x7FFu)))) {
+        mikasa_tulip_dma_error ();
+        return;
+        }
+    if (flags & MIKASA_TULIP_DFLAG_SETUP) {
+        if (!mikasa_tulip_tx_bad &&
+            mikasa_tulip_tx_packet.len == MIKASA_TULIP_SETUP_BYTES) {
+            memcpy (mikasa_tulip_filter, mikasa_tulip_tx_packet.msg,
+                MIKASA_TULIP_SETUP_BYTES);
+            mikasa_tulip_filter_mode = flags;
+            mikasa_tulip_filter_valid = TRUE;
+            }
+        else
+            result = MIKASA_TULIP_DESC_ERROR;
+        mikasa_tulip_tx_assembling = FALSE;
+        }
+    else if (flags & MIKASA_TULIP_DFLAG_TXLAST) {
+        result = mikasa_tulip_tx_assembling ?
+            mikasa_tulip_send_packet (flags, cmd) : MIKASA_TULIP_DESC_ERROR;
+        mikasa_tulip_tx_assembling = FALSE;
+        }
+    if (!mikasa_tulip_dma_write_l (desc, result)) {
+        mikasa_tulip_dma_error ();
+        return;
+        }
     desc = mikasa_tulip_next_desc (desc, ctl, addr2, mikasa_tulip_tx_base);
-    if (desc == 0)
-        break;
+    mikasa_tulip_tx_cur = desc;
+    if (flags & MIKASA_TULIP_DFLAG_TXINTR)
+        mikasa_tulip_raise (MIKASA_TULIP_STS_TXINTR | MIKASA_TULIP_STS_NORMAL);
     }
-mikasa_tulip_tx_cur = desc;
-if (completed)
-    status |= MIKASA_TULIP_STS_TXINTR | MIKASA_TULIP_STS_NORMAL;
-mikasa_tulip_set_l (MIKASA_TULIP_CSR_STATUS, status);
-mikasa_tulip_update_irq ();
-return;
+if (count < MIKASA_TULIP_DESC_BUDGET)
+    mikasa_tulip_raise (MIKASA_TULIP_STS_TXNOBUF | MIKASA_TULIP_STS_NORMAL);
 }
 
 static void mikasa_tulip_update_state (void)
@@ -4799,11 +5040,14 @@ status = status & ~(MIKASA_TULIP_STS_TXS_MASK | MIKASA_TULIP_STS_RXS_MASK);
 status |= (cmd & MIKASA_TULIP_CMD_TXRUN) ? MIKASA_TULIP_STS_TXS_SUSP :
     MIKASA_TULIP_STS_TXS_STOP;
 if (cmd & MIKASA_TULIP_CMD_RXRUN)
-    status |= (mikasa_tulip_rx_base != 0) ? MIKASA_TULIP_STS_RXS_WAIT :
+    status |= ((mikasa_tulip_rx_base != 0) && !mikasa_tulip_rx_suspended) ?
+        MIKASA_TULIP_STS_RXS_WAIT :
         MIKASA_TULIP_STS_RXS_SUSP;
 else
     status |= MIKASA_TULIP_STS_RXS_STOP;
 mikasa_tulip_set_l (MIKASA_TULIP_CSR_STATUS, status);
+mikasa_eth_update_poll ((cmd & MIKASA_TULIP_CMD_RXRUN) &&
+    ((cmd & MIKASA_TULIP_CMD_LOOPMASK) != MIKASA_TULIP_CMD_LOOPBACK));
 mikasa_tulip_update_irq ();
 return;
 }
@@ -4818,6 +5062,10 @@ mikasa_tulip_tx_cur = 0;
 mikasa_tulip_rx_base = 0;
 mikasa_tulip_rx_cur = 0;
 mikasa_tulip_desc_skip = 0;
+mikasa_tulip_tx_assembling = FALSE;
+mikasa_tulip_rx_suspended = FALSE;
+mikasa_tulip_filter_valid = FALSE;
+mikasa_eth_update_poll (FALSE);
 mikasa_tulip_set_l (MIKASA_TULIP_CSR_STATUS,
     MIKASA_TULIP_STS_TXS_STOP | MIKASA_TULIP_STS_RXS_STOP);
 mikasa_tulip_update_irq ();
@@ -4864,12 +5112,25 @@ switch (reg) {
         mikasa_tulip_update_irq ();
         break;
 
-    case MIKASA_TULIP_CSR_CMD:
+    case MIKASA_TULIP_CSR_CMD: {
+        uint32 old = mikasa_tulip_reg_l (reg);
+
+        if (!(old & MIKASA_TULIP_CMD_RXRUN))
+            mikasa_tulip_rx_suspended = FALSE;
+        if ((old & MIKASA_TULIP_CMD_RXRUN) && !(val & MIKASA_TULIP_CMD_RXRUN))
+            mikasa_tulip_raise (MIKASA_TULIP_STS_RXSTOPPED |
+                MIKASA_TULIP_STS_ABNORMAL);
+        if ((old & MIKASA_TULIP_CMD_TXRUN) && !(val & MIKASA_TULIP_CMD_TXRUN)) {
+            mikasa_tulip_tx_assembling = FALSE;
+            mikasa_tulip_raise (MIKASA_TULIP_STS_TXSTOPPED |
+                MIKASA_TULIP_STS_ABNORMAL);
+            }
         mikasa_tulip_set_l (reg, val);
         if (val & MIKASA_TULIP_CMD_TXRUN)
             mikasa_tulip_process_tx ();
         mikasa_tulip_update_state ();
         break;
+        }
 
     case MIKASA_TULIP_CSR_INTR:
         mikasa_tulip_set_l (reg, val);
@@ -4901,6 +5162,7 @@ switch (reg) {
         break;
 
     case MIKASA_TULIP_CSR_RXPOLL:
+        mikasa_tulip_rx_suspended = FALSE;
         mikasa_tulip_update_state ();
         break;
 

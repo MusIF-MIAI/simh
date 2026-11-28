@@ -28,6 +28,7 @@ add_simulator(alpha
         alpha_fpv.c
         alpha_io.c
         alpha_mikasa.c
+        alpha_mikasa_eth.c
         alpha_mmu.c
         alpha_sys.c
     INCLUDES
