@@ -19,11 +19,16 @@ instruction-fetch assists. Host PAL and firmware callbacks still run.
 
 In the reference boot, SYSBOOT allocates NPAGEVIR, loads SYS$PUBLIC_VECTORS
 and SYS$BASE_IMAGE, and initializes the primary CPU database and kernel stack.
-After remapping the file cache, it reports FILENOTLOC for SYS$CNBTDRIVER.EXE
-and LDFAIL with status 00000910 (halt PC 16F60). On DKA0 the SYS$LDR
-directory block at LBN 0x434B63 contains version 1, FID (205,1,0).
-For the
-previous assisted configuration, enter `DO alpha/mikasa-fermi-debug.ini historical`
+SYSBOOT scans the remapped directory cache, loads SYS$CNBTDRIVER.EXE and
+transfers control to EXEC_INIT. OpenVMS V6.2 builds its PFN database,
+deletes the bootstrap VA space and initializes the boot driver. The next
+QIO requests 512 bytes from LBN 0x3FF14F at VA 0x81011500 while loading
+EXCEPTION.EXE. EXEC_INIT reports LOADERR with status 00000870 and halts at
+PC FFFFFFFF83ED0878.
+
+Run `BIN/alpha alpha/tests/signed-compare.ini` to check the CPU comparisons
+used to traverse directories in system space. For the previous assisted
+configuration, enter `DO alpha/mikasa-fermi-debug.ini historical`
 at the simulator prompt. Capture console output and CPU history separately.
 
 For persistent writes use

@@ -411,7 +411,7 @@ intr_summ = pal_eval_intr (1);                          /* eval interrupts */
 while (reason == 0) {
 
     int32 i;
-    uint32 op, ra, rb, rc, fnc, sc, s32, t32, sgn;
+    uint32 op, ra, rb, rc, fnc, sc, s32, t32;
     t_uint64 inst_pc;
     t_int64 s1, s2, sr;
     t_uint64 ea, dsp, rbv, res, s64, t64;
@@ -1017,9 +1017,7 @@ while (reason == 0) {
             break;
 
         case 0x4D:                                      /* CMPLT */
-            sgn = Q_GETSIGN (R[ra]);                    /* get Ra sign */
-            if (sgn ^ Q_GETSIGN (rbv)) res = sgn;       /* signs diff? */
-            else res = sgn ^ (R[ra] < rbv);
+            res = (R[ra] ^ Q_SIGN) < (rbv ^ Q_SIGN);
             break;
 
         case 0x60:                                      /* ADDQ/V */
@@ -1035,13 +1033,7 @@ while (reason == 0) {
             break;
 
         case 0x6D:                                      /* CMPLE */
-            if (R[ra] == rbv) res = 1;
-            else {
-                sgn = Q_GETSIGN (R[ra]);                /* get Ra sign */
-                if (sgn ^ Q_GETSIGN (rbv)) res = sgn;   /* signs diff? */
-                else res = sgn ^ (R[ra] < rbv);
-                }
-
+            res = (R[ra] ^ Q_SIGN) <= (rbv ^ Q_SIGN);
             break;
         default:
             res = R[rc];
