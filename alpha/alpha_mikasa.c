@@ -761,6 +761,13 @@ return enabled != 0;
 #define MIKASA_HWRPB_DEFERRED_MEMTEST_OFF 0x2000
 #define MIKASA_CFLUSH_LINES_PER_ITER 8
 #define MIKASA_CFLUSH_INDEX_MASK    ((((t_uint64) 1u) << (BC_V_SIZE + 1)) - 1)
+/* Native SRM FIXUP relocation vector and EVNODE fields. */
+#define MIKASA_SRM_RELOC_EV_FIRST   0x28
+#define MIKASA_SRM_RELOC_EV_END     0x30
+#define MIKASA_SRM_EV_SIZE          0x3C
+#define MIKASA_SRM_EV_VALUE         0x40
+#define MIKASA_SRM_EV_MAX           256
+
 #define MIKASA_CNS_R0               0x010
 #define MIKASA_CNS_R30              0x100
 #define MIKASA_CNS_PRBR             0x230
@@ -1563,6 +1570,7 @@ extern t_uint64 ev5_palbase;
 extern t_uint64 ev5_ivptbr;
 extern t_uint64 ev5_mvptbr;
 extern UNIT dka_unit[];
+extern uint32 dka_osflags;
 extern SCSI_DEV dka_scsi_dev;
 
 typedef struct {
@@ -2751,7 +2759,6 @@ static void mikasa_uart_update_irq (void);
 static void mikasa_uart_poll (void);
 static uint8 mikasa_uart_read (uint32 port);
 static void mikasa_uart_write (uint32 port, uint8 val);
-static void mikasa_note_srm_console_input (int c);
 static void mikasa_rtc_update_irq (void);
 static uint32 mikasa_rtc_periodic_hz (void);
 static void mikasa_pit_reset (void);
@@ -2773,7 +2780,8 @@ static void mikasa_sparse_write (t_uint64 pa, t_uint64 val, uint32 lnt);
 
 static char mikasa_auto_action[] = "BOOT";
 static char mikasa_booted_dev[64] = "SCSI 0 6 0 0 0 0 0";
-static char mikasa_booted_osflags[32] = "0,0";
+static char mikasa_boot_osflags[MIKASA_SRM_EV_MAX + 1] = "0,0";
+static char mikasa_booted_osflags[MIKASA_SRM_EV_MAX + 1] = "0,0";
 static char mikasa_boot_file[64] = "SYS0.SYSCOMMON.SYSEXE.SYSBOOT.EXE";
 static char mikasa_boot_reset[] = "OFF";
 static char mikasa_enable_audit[] = "ON";
@@ -2848,8 +2856,6 @@ static uint8 mikasa_uart_rbr = 0;
 static t_bool mikasa_uart_rbr_valid = FALSE;
 static t_bool mikasa_uart_thre_irq = TRUE;
 static uint8 mikasa_uart_msr_delta = 0;
-static char mikasa_srm_console_input_line[256] = "";
-static uint32 mikasa_srm_console_input_len = 0;
 static uint8 mikasa_com2_lcr = 0;
 static uint8 mikasa_com2_mcr = 0;
 static uint8 mikasa_com2_ier = 0;
@@ -3154,7 +3160,6 @@ if (mikasa_uart_rbr_valid)
 c = sim_poll_kbd ();
 if (c >= SCPE_KFLAG) {
     mikasa_uart_rbr = (uint8) (c & M8);
-    mikasa_note_srm_console_input (mikasa_uart_rbr);
     mikasa_note_sysboot_xdelta_input (mikasa_uart_rbr);
     if (mikasa_uart_rbr == MIKASA_UART_CTRL_P) {
         mikasa_halt_pending = TRUE;
@@ -53177,16 +53182,6 @@ mikasa_hwrpb_repair_active = FALSE;
 return;
 }
 
-static void mikasa_set_boot_env (CONST char *bootdev, uint32 osflags)
-{
-uint32 target = mikasa_boot_target (bootdev);
-
-snprintf (mikasa_booted_dev, sizeof (mikasa_booted_dev),
-    "SCSI 0 %u 0 0 %u 0 0", MIKASA_SCSI_SLOT, target);
-mikasa_set_boot_root_osflags (mikasa_boot_root, osflags);
-return;
-}
-
 static void mikasa_set_boot_root_osflags (uint32 root, uint32 osflags)
 {
 mikasa_boot_root = root;
@@ -53201,6 +53196,17 @@ return;
 void mikasa_set_boot_osflags (uint32 osflags)
 {
 mikasa_set_boot_root_osflags (0, osflags);
+strcpy (mikasa_boot_osflags, mikasa_booted_osflags);
+return;
+}
+
+static void mikasa_set_boot_env (CONST char *bootdev, uint32 osflags)
+{
+uint32 target = mikasa_boot_target (bootdev);
+
+snprintf (mikasa_booted_dev, sizeof (mikasa_booted_dev),
+    "SCSI 0 %u 0 0 %u 0 0", MIKASA_SCSI_SLOT, target);
+mikasa_set_boot_osflags (osflags);
 return;
 }
 
@@ -53209,29 +53215,6 @@ static const char *mikasa_skip_ascii_space (const char *p)
 while ((*p == ' ') || (*p == '\t'))
     p++;
 return p;
-}
-
-static t_bool mikasa_ascii_token (const char **pp, const char *token)
-{
-const char *p = mikasa_skip_ascii_space (*pp);
-const char *t = token;
-
-while ((*t != 0) && (*p != 0)) {
-    char pc = *p;
-
-    if ((pc >= 'A') && (pc <= 'Z'))
-        pc = (char) (pc - 'A' + 'a');
-    if (pc != *t)
-        return FALSE;
-    p++;
-    t++;
-    }
-if (*t != 0)
-    return FALSE;
-if ((*p != 0) && (*p != ' ') && (*p != '\t') && (*p != '='))
-    return FALSE;
-*pp = p;
-return TRUE;
 }
 
 static t_bool mikasa_parse_srm_osflags_value (const char *p, uint32 *root,
@@ -53244,103 +53227,105 @@ uint32 parsed_root = 0;
 uint32 parsed_flags;
 
 p = mikasa_skip_ascii_space (p);
-if (*p == '=')
-    p = mikasa_skip_ascii_space (p + 1);
 first = strtoull (p, &endp, 16);
-if (endp == p)
+if ((endp == p) || (first > M32))
     return FALSE;
 p = mikasa_skip_ascii_space (endp);
 if (*p == ',') {
     parsed_root = (uint32) first;
     p = mikasa_skip_ascii_space (p + 1);
     second = strtoull (p, &endp, 16);
-    if (endp == p)
+    if ((endp == p) || (second > M32))
         return FALSE;
     parsed_flags = (uint32) second;
     }
 else
     parsed_flags = (uint32) first;
-if (root != NULL)
-    *root = parsed_root;
-if (osflags != NULL)
-    *osflags = parsed_flags;
+if (*mikasa_skip_ascii_space (endp) != 0)
+    return FALSE;
+*root = parsed_root;
+*osflags = parsed_flags;
 return TRUE;
 }
 
-static t_bool mikasa_srm_console_boot_osflags (const char *line,
-    uint32 *root, uint32 *osflags)
+static t_bool mikasa_srm_boot_ram (t_uint64 va, t_uint64 *pa)
 {
-const char *p = line;
-
-if (mikasa_ascii_token (&p, "boot") ||
-    mikasa_ascii_token (&p, "b")) {
-    while (*p != 0) {
-        p = mikasa_skip_ascii_space (p);
-        if ((*p == '-') || (*p == '/')) {
-            const char *opt = p + 1;
-
-            if (mikasa_ascii_token (&opt, "flags") ||
-                mikasa_ascii_token (&opt, "fl"))
-                return mikasa_parse_srm_osflags_value (opt, root, osflags);
-            }
-        while ((*p != 0) && (*p != ' ') && (*p != '\t'))
-            p++;
-        }
-    return FALSE;
-    }
-
-p = line;
-if (mikasa_ascii_token (&p, "set")) {
-    const char *name = p;
-
-    if (mikasa_ascii_token (&name, "boot_osflags") ||
-        mikasa_ascii_token (&name, "booted_osflags"))
-        return mikasa_parse_srm_osflags_value (name, root, osflags);
-    }
-return FALSE;
+return mikasa_boot_pt_walk (va, pa) && ADDR_IS_MEM (*pa);
 }
 
-static void mikasa_note_srm_console_input (int c)
+/*
+ * Before installing the host CRB, snapshot the same environment records
+ * that SRM GET_ENV would return to APB. Digital's callbacks_alpha.mar
+ * places the relative bounds of ENV_VAR_TABLE in the native FIXUP routine's
+ * relocation vector. Its initial BR R0 skips that vector and puts the
+ * vector address in R0. boot.c has already mapped the EVNODE addresses
+ * into the bootstrap page table at this point.
+ */
+static void mikasa_capture_srm_osflags (t_uint64 hwrpb_pa)
 {
-if ((c == '\r') || (c == '\n')) {
-    uint32 root;
-    uint32 osflags;
+t_uint64 crb_off = ReadPQ (hwrpb_pa + HWRPB_CRB_OFFSET_OFF);
+t_uint64 fixup_pd, entry_va, pa, reloc_va, first, end, slot, node;
+t_uint64 key;
+uint32 i, insn, size, root, flags;
+char value[sizeof (mikasa_booted_osflags)];
 
-    if (mikasa_srm_console_input_len != 0) {
-        mikasa_srm_console_input_line[mikasa_srm_console_input_len] = 0;
-        if (mikasa_srm_console_boot_osflags (
-            mikasa_srm_console_input_line, &root, &osflags)) {
-            sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
-                "MIKASA SRM console osflags line=\"%s\" root=%08X "
-                "flags=%08X old_root=%08X old=%llX\n",
-                mikasa_srm_console_input_line, root, osflags,
-                mikasa_boot_root, (unsigned long long) mikasa_last_osflags);
-            mikasa_set_boot_root_osflags (root, osflags);
-            }
+/* Use the configured DKA flags if the ROM has no recognized EV table. */
+mikasa_set_boot_osflags (dka_osflags);
+if (crb_off >= ReadPQ (hwrpb_pa + 0x18) ||
+    !mikasa_pal_valid_phys (hwrpb_pa + crb_off, 0x20))
+    return;
+fixup_pd = ReadPQ (hwrpb_pa + crb_off + 0x18);
+if ((fixup_pd & 7) || !mikasa_pal_valid_phys (fixup_pd, 16))
+    return;
+entry_va = ReadPQ (fixup_pd + 8);
+if ((entry_va & 3) || (entry_va == 0))
+    return;
+/* FIXUP aligns the branch to the second longword of a quadword. */
+if (!mikasa_srm_boot_ram (entry_va | 4, &pa))
+    return;
+insn = ReadPL (pa);
+if ((I_GETOP (insn) != 0x30) || (I_GETRA (insn) != 0)) /* BR R0 */
+    return;
+reloc_va = (entry_va | 4) + 4;
+if (!mikasa_srm_boot_ram (reloc_va + MIKASA_SRM_RELOC_EV_FIRST, &pa))
+    return;
+first = reloc_va + ReadPQ (pa);
+if (!mikasa_srm_boot_ram (reloc_va + MIKASA_SRM_RELOC_EV_END, &pa))
+    return;
+end = reloc_va + ReadPQ (pa);
+if ((first & 7) || end < first || end - first > MIKASA_PAGE_SIZE)
+    return;
+for (slot = first; end - slot >= 16; slot += 16) {
+    if (!mikasa_srm_boot_ram (slot + 8, &pa))
+        return;
+    key = ReadPQ (pa);
+    if (key != HWRPB_CRB_K_BOOT_OSFLAGS && key != HWRPB_CRB_K_BOOTED_OSFLAGS)
+        continue;
+    if (!mikasa_srm_boot_ram (slot, &pa))
+        return;
+    node = ReadPQ (pa);
+    if ((node & 7) || !mikasa_srm_boot_ram (node + MIKASA_SRM_EV_SIZE, &pa))
+        return;
+    size = ReadPL (pa);
+    if (size >= sizeof (value))
+        return;
+    for (i = 0; i < size; i++) {
+        if (!mikasa_srm_boot_ram (node + MIKASA_SRM_EV_VALUE + i, &pa))
+            return;
+        value[i] = (char) ReadPB (pa);
         }
-    mikasa_srm_console_input_len = 0;
-    mikasa_srm_console_input_line[0] = 0;
-    return;
+    value[size] = 0;
+    if (key == HWRPB_CRB_K_BOOT_OSFLAGS)
+        strcpy (mikasa_boot_osflags, value);
+    else {
+        if (!mikasa_parse_srm_osflags_value (value, &root, &flags))
+            root = flags = 0;
+        mikasa_set_boot_root_osflags (root, flags);
+        strcpy (mikasa_booted_osflags, value);
+        sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
+            "SRM booted_osflags=\"%s\" root=%X flags=%X\n", value, root, flags);
+        }
     }
-if ((c == '\b') || (c == 0x7F)) {
-    if (mikasa_srm_console_input_len != 0)
-        mikasa_srm_console_input_len--;
-    mikasa_srm_console_input_line[mikasa_srm_console_input_len] = 0;
-    return;
-    }
-if ((c < 0x20) || (c > 0x7E))
-    return;
-if (mikasa_srm_console_input_len >=
-    (sizeof (mikasa_srm_console_input_line) - 1)) {
-    memmove (mikasa_srm_console_input_line,
-        mikasa_srm_console_input_line + 1,
-        sizeof (mikasa_srm_console_input_line) - 2);
-    mikasa_srm_console_input_len =
-        sizeof (mikasa_srm_console_input_line) - 2;
-    }
-mikasa_srm_console_input_line[mikasa_srm_console_input_len++] = (char) c;
-mikasa_srm_console_input_line[mikasa_srm_console_input_len] = 0;
-return;
 }
 
 static t_uint64 mikasa_callback_status (t_uint64 status, t_uint64 count)
@@ -53366,6 +53351,8 @@ switch (env) {
         return mikasa_boot_file;
 
     case HWRPB_CRB_K_BOOT_OSFLAGS:
+        return mikasa_boot_osflags;
+
     case HWRPB_CRB_K_BOOTED_OSFLAGS:
         return mikasa_booted_osflags;
 
@@ -68212,6 +68199,7 @@ if (mikasa_pal_valid_phys (cpu_blk + MIKASA_CNS_SCBB, sizeof (t_uint64))) {
     mikasa_pal_scbb = val << VA_N_OFF;
     }
 mikasa_pal_ptbr = mikasa_boot_l1_pt_pa;
+mikasa_capture_srm_osflags (hwrpb_pa);
 mikasa_pal_vtbr = mikasa_boot_vptb_va;
 mikasa_pal_virbnd = M64;
 mikasa_pal_sysptbr = 0;
@@ -70923,8 +70911,6 @@ mikasa_uart_rbr = 0;
 mikasa_uart_rbr_valid = FALSE;
 mikasa_uart_thre_irq = TRUE;
 mikasa_uart_msr_delta = 0;
-mikasa_srm_console_input_len = 0;
-mikasa_srm_console_input_line[0] = 0;
 mikasa_com2_lcr = 0;
 mikasa_com2_mcr = 0;
 mikasa_com2_ier = 0;
