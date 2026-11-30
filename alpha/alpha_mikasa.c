@@ -4718,6 +4718,7 @@ mikasa_tulip_enetrom[12] = mikasa_tulip_enetrom[3];
 mikasa_tulip_enetrom[13] = mikasa_tulip_enetrom[2];
 mikasa_tulip_enetrom[14] = mikasa_tulip_enetrom[1];
 mikasa_tulip_enetrom[15] = mikasa_tulip_enetrom[0];
+memcpy (&mikasa_tulip_enetrom[16], mikasa_tulip_enetrom, 8);
 memcpy (&mikasa_tulip_enetrom[24], testpat, sizeof (testpat));
 mikasa_tulip_enetrom_idx = 0;
 mikasa_tulip_srom_reset_state ();

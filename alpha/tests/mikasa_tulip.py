@@ -104,6 +104,20 @@ def run():
                 cmd('step 6')
                 assert examine('r7') & 0x10001 == 0x10001
                 assert examine('mikasa irqsmm') & 0x800
+                # A DC21040 driver resets the CSR9 byte pointer before reading
+                # the DEC station address PROM and its synchronization pattern.
+                prom_reader = (mem(0x2c, 31, 2, 0x48), mem(0x28, 7, 2, 0x48),
+                               0xc3fffffe)  # BR back to the read
+                deposit(0x1100, struct.pack('<3I', *prom_reader))
+                cmd('dep pc 1100')
+                cmd('step 1')
+                prom = bytearray()
+                for _ in range(32):
+                    cmd('step 2')
+                    prom.append(examine('r7') & 0xff)
+                assert prom[:6] == bytes.fromhex('08002b000001'), prom.hex()
+                assert prom[:8] == prom[8:16][::-1] == prom[16:24], prom.hex()
+                assert prom[24:] == bytes.fromhex('ff0055aaff0055aa'), prom.hex()
                 # The host backend sends DEC loopback frames to count reflections.
                 while True:
                     data, source = peer.recvfrom(4096)
