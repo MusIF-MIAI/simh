@@ -22357,18 +22357,18 @@ static void mikasa_trace_openvms_base_state_write (t_uint64 va, t_uint64 pa,
 	    { MIKASA_SYSBOOT_BASE_RVA_LDR_FREE_PT_2, "LDR_FREE_PT_8" }
 	    };
     static uint32 trace_count = 0;
-    t_bool trace_stdout = getenv ("MIKASA_TRACE_NOSPTS") != NULL;
-    t_bool trace_pfn_stdout = getenv ("MIKASA_TRACE_PFN_HEAD_WRITES") != NULL;
-    t_bool trace_layout_stdout =
-        getenv ("MIKASA_TRACE_LAYOUT_CELLS_STDOUT") != NULL;
+    t_bool trace_stdout, trace_pfn_stdout, trace_layout_stdout;
     t_uint64 end_pa;
     uint32 i;
 
-    if ((!trace_stdout && !trace_pfn_stdout && !trace_layout_stdout &&
-        !(sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) != 0))) ||
-        (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
-        (trace_count >= 2048) ||
-        (size == 0))
+    if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
+        (trace_count >= 2048) || (size == 0))
+        return;
+    trace_stdout = getenv ("MIKASA_TRACE_NOSPTS") != NULL;
+    trace_pfn_stdout = getenv ("MIKASA_TRACE_PFN_HEAD_WRITES") != NULL;
+    trace_layout_stdout = getenv ("MIKASA_TRACE_LAYOUT_CELLS_STDOUT") != NULL;
+    if (!trace_stdout && !trace_pfn_stdout && !trace_layout_stdout &&
+        !(sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) != 0)))
         return;
     end_pa = pa + size - 1;
     for (i = 0; i < sizeof (watches) / sizeof (watches[0]); i++) {
@@ -22592,11 +22592,12 @@ uint32 write_low = (uint32) (va & M32);
 uint32 write_end_low = write_low + size;
 uint32 stack_write = FALSE;
 uint32 dbg;
-t_bool probe_low_write = getenv ("MIKASA_PROBE_LOW_WRITE_READS") != NULL;
+t_bool probe_low_write;
 
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (size == 0))
     return;
+probe_low_write = getenv ("MIKASA_PROBE_LOW_WRITE_READS") != NULL;
 if ((!sim_deb ||
     ((mikasa_dev.dctrl & (MIKASA_DBG_BOOT | MIKASA_DBG_PAL)) == 0)) &&
     (getenv ("MIKASA_TRACE_SCB_WRITE") == NULL) &&
@@ -41147,8 +41148,7 @@ t_bool t0_l18_ok = FALSE, t0_l1c_ok = FALSE;
 t_bool t0_q0_ok = FALSE, t0_q8_ok = FALSE, t0_q10_ok = FALSE;
 t_bool t0_q18_ok = FALSE;
 
-if ((getenv ("MIKASA_TRACE_MMG_ALLOC") == NULL) ||
-    (trace_count >= 512) ||
+if ((trace_count >= 512) ||
     (!mikasa_va_in_range (pc, 0xFFFFFFFF80024B20ULL,
     0x80024F10u - 0x80024B20u + 4u) &&
     !mikasa_va_in_range (pc, 0xFFFFFFFF800250C0ULL,
@@ -41157,7 +41157,8 @@ if ((getenv ("MIKASA_TRACE_MMG_ALLOC") == NULL) ||
     !mikasa_va_in_range (pc, 0xFFFFFFFF82024B20ULL,
     0x80024F10u - 0x80024B20u + 4u) &&
     !mikasa_va_in_range (pc, 0xFFFFFFFF820250C0ULL,
-    0x80025180u - 0x800250C0u + 4u)))
+    0x80025180u - 0x800250C0u + 4u)) ||
+    (getenv ("MIKASA_TRACE_MMG_ALLOC") == NULL))
     return;
 
 (void) mikasa_debug_read_boot_va_long (pc, &insn);
@@ -41285,13 +41286,13 @@ void mikasa_trace_system_primitives_alloc_pfn_data_read (const char *source,
 {
 static uint32 trace_count = 0;
 
-if ((getenv ("MIKASA_TRACE_MMG_ALLOC") == NULL) ||
-    (trace_count >= 512) ||
+if ((trace_count >= 512) ||
     (!mikasa_va_in_range (PC, 0xFFFFFFFF80024000ULL, 0x1200u) &&
     !mikasa_va_in_range (PC, 0xFFFFFFFF8200E000ULL, 0x2000u) &&
     !mikasa_va_in_range (PC, 0xFFFFFFFF82024000ULL, 0x1200u) &&
     ((R[27] & M64) != 0xFFFFFFFF812A69D0ULL) &&
-    ((R[26] & M64) != 0xFFFFFFFF874C5D38ULL)))
+    ((R[26] & M64) != 0xFFFFFFFF874C5D38ULL)) ||
+    (getenv ("MIKASA_TRACE_MMG_ALLOC") == NULL))
     return;
 
 sim_printf (
@@ -46673,8 +46674,8 @@ if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     sysboot_spt_desc_trace++;
     }
 if ((insn == NULL) || !mikasa_srm_bootstrap_pal || mikasa_srm_os_handoff) {
-    if ((getenv ("MIKASA_TRACE_NPP_STDOUT") != NULL) &&
-        ((PC == 0x13DB4) || (PC == 0x13F2C) || (PC == 0x1418C)))
+    if (((PC == 0x13DB4) || (PC == 0x13F2C) || (PC == 0x1418C)) &&
+        (getenv ("MIKASA_TRACE_NPP_STDOUT") != NULL))
         sim_printf (
             "MIKASA SYSBOOT NPP callsite skipped pc=%llX insn=%u "
             "bootstrap=%u handoff=%u state=%u r16=%llX r17=%llX r27=%llX\n",
@@ -49298,7 +49299,7 @@ t_uint64 map_va;
 t_uint64 slot_va;
 t_uint64 slot_end_va;
 t_uint64 cur_slot_va;
-t_bool trace_nospts = (getenv ("MIKASA_TRACE_NOSPTS") != NULL);
+t_bool trace_nospts;
 
 if (mikasa_reference_boot_active)
     return;
@@ -49308,6 +49309,7 @@ map_va = mikasa_vms_canonical_system_va (va);
 if (!mikasa_va_in_range (map_va, MIKASA_OPENVMS_SPT_WINDOW_VA,
     MIKASA_SYSBOOT_S0S1_SIZE))
     return;
+trace_nospts = getenv ("MIKASA_TRACE_NOSPTS") != NULL;
 mikasa_sysboot_note_spt_window_page_mapping (map_va, pa, size);
 
 slot_va = map_va & ~((t_uint64) 7);

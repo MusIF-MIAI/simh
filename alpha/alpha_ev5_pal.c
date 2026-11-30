@@ -469,11 +469,11 @@ req = ((lvl < IPL_AST) &&
     (ev5_astrr & ev4_state.aster & ast_map[itlb_cm])) ? IPL_AST : 0;
 
 done:
-if ((getenv ("MIKASA_TRACE_INTR") != NULL) &&
-    (cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
     (intr_trace_count < 512) &&
     (PC >= 0xFFFFFFFF82019000ULL) &&
-    (PC <= 0xFFFFFFFF82019400ULL)) {
+    (PC <= 0xFFFFFFFF82019400ULL) &&
+    (getenv ("MIKASA_TRACE_INTR") != NULL)) {
     sim_printf ("MIKASA EVAL_INTR flag=%u pc=%llX lvl=%X req=%X "
         "ev5_ipl=%X hier=%X int=%X/%X/%X/%X/%X/%X sirr=%X "
         "ev5_sirr=%X aster=%X astrr=%X itlb_cm=%X isr=%llX\n",

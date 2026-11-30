@@ -175,14 +175,11 @@ t_uint64 pte_pa = 0;
 t_bool pte_watch;
 t_bool target_watch;
 t_bool target_zero_watch;
+t_bool target_match;
 
 if ((cpu_model != ALPHA_MODEL_MIKASA_4_266) ||
-    (mikasa_spm_acv_write_watch_trace >= 512) ||
-    (getenv ("MIKASA_TRACE_SPM_ACV_WRITE") == NULL))
+    (mikasa_spm_acv_write_watch_trace >= 512))
     return;
-pte_watch = ((getenv ("MIKASA_TRACE_SPM_ACV_PTEWRITE") != NULL) &&
-    (size == sizeof (t_uint64)) &&
-    mikasa_spm_acv_watch_pte (dat, &pte_pa));
 target_watch = mikasa_trace_range_overlap (0x0000000001008058ULL,
     0x0000000001008060ULL, pa, size) ||
     mikasa_trace_range_overlap (0x00000000001A5380ULL,
@@ -203,8 +200,17 @@ target_zero_watch = mikasa_trace_range_overlap (0x00000000001A5380ULL,
     0x00000000001A5390ULL, pa, size) ||
     mikasa_trace_range_overlap (0xFFFFFFFF812A5380ULL,
     0xFFFFFFFF812A5390ULL, va, size);
-if (!pte_watch && (!target_watch || ((dat == 0) && !target_zero_watch)))
+target_match = target_watch && ((dat != 0) || target_zero_watch);
+pte_watch = (size == sizeof (t_uint64)) && mikasa_spm_acv_watch_pte (dat, &pte_pa);
+if ((!target_match && !pte_watch) ||
+    (getenv ("MIKASA_TRACE_SPM_ACV_WRITE") == NULL))
     return;
+if (getenv ("MIKASA_TRACE_SPM_ACV_PTEWRITE") == NULL) {
+    if (!target_match)
+        return;
+    pte_watch = FALSE;
+    pte_pa = 0;
+    }
 sim_printf (
     "MIKASA SPM ACV write %s pc=%llX va=%llX raw_pa=%llX pa=%llX "
     "size=%u dat=%llX pte_watch=%u pte_pa=%llX target=%u "
@@ -567,8 +573,8 @@ if (mikasa_phys_addr_is_platform_io (*pa))
 in_pa = *pa;
 if (mikasa_sysboot_redirect_filecache_data (va, pa)) {
     if ((mikasa_redirect_route_trace < 128) &&
-        (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
-        ((va == 0xD0ULL) || (va == 0x46500410ULL))) {
+        ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+        (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL)) {
         sim_printf ("MIKASA redirect route branch=filecache pc=%llX "
             "va=%llX in=%llX out=%llX ir=%08X r2=%llX r21=%llX "
             "r22=%llX r23=%llX\n",
@@ -582,8 +588,8 @@ if (mikasa_sysboot_redirect_filecache_data (va, pa)) {
     }
 if (mikasa_sysboot_redirect_low_runtime_data (va, pa)) {
     if ((mikasa_redirect_route_trace < 128) &&
-        (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
-        ((va == 0xD0ULL) || (va == 0x46500410ULL))) {
+        ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+        (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL)) {
         sim_printf ("MIKASA redirect route branch=low_runtime pc=%llX "
             "va=%llX in=%llX out=%llX ir=%08X r2=%llX r21=%llX "
             "r22=%llX r23=%llX\n",
@@ -597,8 +603,8 @@ if (mikasa_sysboot_redirect_low_runtime_data (va, pa)) {
     }
 if (mikasa_sysboot_redirect_low_image_data (va, pa)) {
     if ((mikasa_redirect_route_trace < 128) &&
-        (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
-        ((va == 0xD0ULL) || (va == 0x46500410ULL))) {
+        ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+        (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL)) {
         sim_printf ("MIKASA redirect route branch=low_image pc=%llX "
             "va=%llX in=%llX out=%llX ir=%08X r2=%llX r21=%llX "
             "r22=%llX r23=%llX\n",
@@ -612,8 +618,8 @@ if (mikasa_sysboot_redirect_low_image_data (va, pa)) {
     }
 (void) mikasa_sysboot_redirect_system_data (va, pa);
 if ((mikasa_redirect_route_trace < 128) &&
-    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
     ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
     (*pa != in_pa)) {
     sim_printf ("MIKASA redirect route branch=system pc=%llX "
         "va=%llX in=%llX out=%llX ir=%08X r2=%llX r21=%llX "
@@ -627,8 +633,8 @@ if ((mikasa_redirect_route_trace < 128) &&
 in_pa = *pa;
 (void) mikasa_sysboot_redirect_pfnmap_data (va, pa);
 if ((mikasa_redirect_route_trace < 128) &&
-    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
     ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
     (*pa != in_pa)) {
     sim_printf ("MIKASA redirect route branch=pfnmap pc=%llX "
         "va=%llX in=%llX out=%llX ir=%08X r2=%llX r21=%llX "
@@ -943,8 +949,8 @@ if (va & 3) {
     }
 if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
     (mikasa_execinit_acv_readl_trace < 128) &&
-    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
-    ((va == 0xD0ULL) || (va == 0x46500410ULL))) {
+    ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL)) {
     sim_printf (
         "MIKASA EXECINIT ACV ReadL-entry pc=%llX va=%llX dmap=%u "
         "dspage=%X dcm=%u ir=%08X r21=%llX r22=%llX r23=%llX "
@@ -961,8 +967,8 @@ raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
 if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
     (mikasa_execinit_acv_readl_trace < 128) &&
-    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
-    ((va == 0xD0ULL) || (va == 0x46500410ULL))) {
+    ((va == 0xD0ULL) || (va == 0x46500410ULL)) &&
+    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL)) {
     sim_printf (
         "MIKASA EXECINIT ACV ReadL-map pc=%llX va=%llX raw_pa=%llX "
         "pa=%llX dmap=%u dspage=%X dcm=%u ir=%08X r21=%llX "
@@ -1083,9 +1089,9 @@ if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 dat = ReadPL (pa);
 if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
     (mikasa_execinit_acv_readl_trace < 64) &&
-    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL) &&
     (PC >= 0xFFFFFFFF8201C4D8ULL) &&
-    (PC <= 0xFFFFFFFF8201C4F0ULL)) {
+    (PC <= 0xFFFFFFFF8201C4F0ULL) &&
+    (getenv ("MIKASA_TRACE_EXECINIT_ACV_WINDOW") != NULL)) {
     t_uint64 raw_dat = ADDR_IS_MEM (raw_pa & ~((t_uint64) 3)) ?
         ReadPL (raw_pa & ~((t_uint64) 3)) : 0;
 
@@ -1217,10 +1223,10 @@ phys_dat = dat;
 	    }
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 	    (mikasa_spm_acv_readq_trace < 64) &&
-	    (getenv ("MIKASA_TRACE_SPM_ACV_READQ") != NULL) &&
 	    (PC >= 0xFFFFFFFF8201DAE0ULL) &&
 	    (PC <= 0xFFFFFFFF8201DB04ULL) &&
-	    (va == 0xFFFFFFFF80016058ULL)) {
+	    (va == 0xFFFFFFFF80016058ULL) &&
+	    (getenv ("MIKASA_TRACE_SPM_ACV_READQ") != NULL)) {
 	    t_uint64 raw_dat = ADDR_IS_MEM (raw_pa & ~7ULL) ?
 	        ReadPQ (raw_pa & ~7ULL) : 0;
 	    t_uint64 final_dat = ADDR_IS_MEM (pa & ~7ULL) ?
