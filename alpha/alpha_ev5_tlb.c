@@ -50,6 +50,7 @@
 
 #include "alpha_defs.h"
 #include "alpha_ev5_defs.h"
+#include "alpha_ev4_state.h"
 #include <stdlib.h>
 
 #define ITLB_SORT       qsort (itlb, ITLB_SIZE, sizeof (TLBENT), &tlb_comp);
@@ -341,8 +342,14 @@ do {
         d_mini_tlb.pte = dtlb[p].pte;
         d_mini_tlb.pfn = dtlb[p].pfn + delta;
         d_mini_tlb.gh_mask = 0;
-        dtlb_nlu = dtlb[p].idx + 1;
-        if (dtlb_nlu >= DTLB_SIZE) dtlb_nlu = 0;
+        /* A Mikasa hit protects the selected victim. Rewinding the
+           replacement pointer on unrelated hits can evict the same slot
+           on every retry of a multi-page PAL operation. */
+        if (cpu_model != ALPHA_MODEL_MIKASA_4_266 ||
+            (dtlb_nlu == dtlb[p].idx &&
+             !(ev4_state.abox_ipr_raw[14] & EV4_ABOX_DTB_RR))) {
+            dtlb_nlu = (dtlb[p].idx + 1) % DTLB_SIZE;
+            }
         return &d_mini_tlb;
         }
     if ((dtlb_asn < dtlb[p].asn) ||

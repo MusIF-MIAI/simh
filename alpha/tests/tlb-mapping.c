@@ -4,10 +4,12 @@
  */
 #include "alpha_defs.h"
 #include "alpha_ev5_defs.h"
+#include "alpha_ev4_state.h"
 #include <assert.h>
 
 jmp_buf save_env;
 uint32 cpu_model;
+EV4_SHARED_STATE ev4_state;
 /* The linked TLB module only uses SIMH logging on diagnostic paths. */
 void sim_printf (const char *fmt, ...)
 {
@@ -56,6 +58,35 @@ static void check_mapping (TLBENT *(*load)(uint32, t_uint64),
     assert (lookup (0x100) != NULL);
 }
 
+/* A PAL retry revisits the same first page between two missing pages. */
+static void check_dtb_retry (void)
+{
+    t_uint64 pte = PTE_V | PTE_KRE;
+    tlb_reset (NULL);
+    dtlb_load (1, pte);
+    dtlb_load (2, pte);
+    assert (dtlb_lookup (1));
+    dtlb_load (3, pte);
+    assert (dtlb_lookup (1));
+    assert (dtlb_lookup (2));
+    assert (dtlb_lookup (3));
+}
+
+static void check_dtb_victim (t_bool round_robin)
+{
+    uint32 i;
+    t_uint64 pte = PTE_V | PTE_KRE;
+
+    tlb_reset (NULL);
+    ev4_state.abox_ipr_raw[14] = round_robin ? EV4_ABOX_DTB_RR : 0;
+    for (i = 0; i < DTLB_SIZE; i++)
+        dtlb_load (i, pte);
+    assert (dtlb_lookup (0));
+    dtlb_load (DTLB_SIZE, pte);
+    assert ((dtlb_lookup (0) == NULL) == round_robin);
+    assert ((dtlb_lookup (1) != NULL) == round_robin);
+}
+
 int main (void)
 {
     cpu_model = ALPHA_MODEL_MIKASA_4_266;
@@ -64,5 +95,9 @@ int main (void)
     assert (alpha_sp43_address (0xFFFFFCFF12345678ULL) == 0xFF12345678ULL);
     check_mapping (itlb_load, itlb_lookup, itlb_set_asn, TLB_CI);
     check_mapping (dtlb_load, dtlb_lookup, dtlb_set_asn, TLB_CD);
+    cpu_model = ALPHA_MODEL_MIKASA_4_266;
+    check_dtb_retry ();
+    check_dtb_victim (FALSE);
+    check_dtb_victim (TRUE);
     return 0;
 }

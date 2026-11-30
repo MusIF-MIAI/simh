@@ -1209,8 +1209,7 @@ return enabled != 0;
 #define MIKASA_NCR_STEST3_WRITABLE  0xF7
 #define MIKASA_NCR_IRQ              12
 #define MIKASA_NCR_INTBIT           (1u << MIKASA_NCR_IRQ)
-#define MIKASA_RTC_IRQ              8
-#define MIKASA_RTC_INTBIT           (1u << MIKASA_RTC_IRQ)
+#define MIKASA_SRM_RTC_INTBIT        (1u << 8)
 #define MIKASA_PIT_IRQ              0
 #define MIKASA_ICU_HWRE_LEVEL       2
 #define MIKASA_PIC_HWRE_LEVEL       1
@@ -1237,8 +1236,6 @@ return enabled != 0;
 #define MIKASA_PORTB_SPKR           0x02
 #define MIKASA_PORTB_OUT2           0x20
 #define MIKASA_NCR_DSPS_OK          0
-#define MIKASA_NCR_DSPS_DAT_OUT     8
-#define MIKASA_NCR_DSPS_DAT_IN      9
 #define MIKASA_NCR_TRACE_INSNS      64
 #define MIKASA_NCR_TRACE_LIMIT      8
 #define MIKASA_NCR_SCRIPT_SCAN_INSNS 128
@@ -1287,6 +1284,7 @@ return enabled != 0;
 #define MIKASA_NCR_TC_IFTRUE        0x00080000u
 #define MIKASA_NCR_TC_DATA          0x00040000u
 #define MIKASA_NCR_TC_PHASE         0x00020000u
+#define MIKASA_NCR_TC_WAIT          0x00010000u
 #define MIKASA_NCR_TC_INTFLY        0x00100000u
 #define MIKASA_NCR_REGOP_GROUP_MASK 0xF8000000u
 #define MIKASA_NCR_SFBR_REG         0x68000000u
@@ -1425,6 +1423,8 @@ return enabled != 0;
 #define MIKASA_DBG_TRACE            0x0100
 
 #define HWRPB_ID                    0x0000004250525748ULL
+#define HWRPB_CONFIG_DATA_OFF       0x0D0
+#define MIKASA_EISA_HEADER_BYTES    (9 * (8 + 4)) /* system slot and slots 1-8 */
 #define HWRPB_CHECKSUM_OFF          0x120
 #define HWRPB_CRB_OFFSET_OFF        0x0C0
 #define HWRPB_ST_DEC_1000           17
@@ -1567,6 +1567,7 @@ extern SCSI_DEV dka_scsi_dev;
 
 typedef struct {
     uint8 sfbr;
+    uint8 status;
     uint32 phase;
     t_bool side_effects;
     t_bool carry;
@@ -1588,11 +1589,6 @@ typedef struct {
     MIKASA_NCR_DMA_LIST moves;
     t_bool selected;
     uint32 target;
-    t_bool direct_valid;
-    uint32 direct_count;
-    uint32 direct_addr;
-    t_bool table_valid;
-    uint32 table_off;
     t_bool phase_int_valid;
     uint32 phase_int_dsps;
     t_bool any_int_valid;
@@ -2692,7 +2688,7 @@ static t_bool mikasa_apb_io_target_pa (t_uint64 addr, uint32 acc,
 static t_bool mikasa_disk_read (uint32 unit, t_uint64 lbn, t_uint64 bytes,
     uint8 *buf, t_uint64 *done, t_uint64 *status);
 static t_bool mikasa_disk_write (uint32 unit, t_uint64 lbn, t_uint64 bytes,
-    const uint8 *buf, t_uint64 *done, t_uint64 *status);
+    uint8 *buf, t_uint64 *done, t_uint64 *status);
 static t_bool mikasa_pci_dma_addr_to_pa (uint32 addr, t_uint64 *pa);
 static t_bool mikasa_pci_dma_read_byte (uint32 addr, uint8 *val);
 static t_bool mikasa_pci_dma_write_byte (uint32 addr, uint8 val);
@@ -2757,7 +2753,7 @@ static uint8 mikasa_uart_read (uint32 port);
 static void mikasa_uart_write (uint32 port, uint8 val);
 static void mikasa_note_srm_console_input (int c);
 static void mikasa_rtc_update_irq (void);
-static t_bool mikasa_rtc_periodic_due (void);
+static uint32 mikasa_rtc_periodic_hz (void);
 static void mikasa_pit_reset (void);
 static uint8 mikasa_pit_read (uint32 port);
 static void mikasa_pit_write (uint32 port, uint8 val);
@@ -2890,6 +2886,8 @@ static uint8 mikasa_portb = 0;
 static uint8 mikasa_rtc_index = 0;
 static uint8 mikasa_rtc_reg[128] = { 0 };
 static uint32 mikasa_rtc_periodic_accum = 0;
+static uint32 mikasa_clock_service_hz = MIKASA_CLOCK_HZ;
+static uint32 mikasa_poll_accum = 0;
 static time_t mikasa_rtc_last_update = 0;
 static time_t mikasa_rtc_last_alarm = 0;
 static char mikasa_nvram_path[CBUFSIZE] = "";
@@ -2946,6 +2944,7 @@ static uint32 mikasa_ncr_disc_last_lun = M32;
 static uint32 mikasa_ncr_disc_last_cdb = 0xFF;
 static uint32 mikasa_icu_int_req_bits = 0;
 static uint32 mikasa_pic_int_req_bits = 0;
+static uint32 mikasa_rtc_int_req_bits = 0;
 static MIKASA_NCR_TRANSACTION mikasa_ncr_transaction = { 0 };
 static t_bool mikasa_ncr_wait_reselect = FALSE;
 static uint32 mikasa_ncr_wait_reselect_dsp = 0;
@@ -3123,6 +3122,12 @@ mikasa_pic_set_irq (MIKASA_UART_IRQ, pending);
 return;
 }
 
+static void mikasa_uart_transmit_complete (void)
+{
+mikasa_uart_thre_irq = TRUE;
+mikasa_uart_update_irq ();
+}
+
 static uint8 mikasa_uart_iir (void)
 {
 uint8 iir = MIKASA_UART_IIR_NOPEND;
@@ -3259,8 +3264,7 @@ switch (reg) {
             if (c >= 0)
                 (void) sim_putchar_s (c);
             mikasa_note_boot_console_char (val);
-            mikasa_uart_thre_irq = TRUE;
-            mikasa_uart_update_irq ();
+            mikasa_uart_transmit_complete ();
             }
         break;
 
@@ -3532,21 +3536,16 @@ return mikasa_rtc_alarm_field_match (mikasa_rtc_reg[0x01],
     mikasa_rtc_encode ((uint32) tm->tm_hour));
 }
 
-static t_bool mikasa_rtc_periodic_due (void)
+static uint32 mikasa_rtc_periodic_hz (void)
 {
 uint32 rate = mikasa_rtc_reg[MIKASA_RTC_STATUSA] & 0x0F;
-uint32 hz;
 
-if ((rate < 3) || (rate > 15))
-    return FALSE;
-hz = 32768u >> (rate - 1);
-if (hz >= MIKASA_CLOCK_HZ)
-    return TRUE;
-mikasa_rtc_periodic_accum += hz;
-if (mikasa_rtc_periodic_accum < MIKASA_CLOCK_HZ)
-    return FALSE;
-mikasa_rtc_periodic_accum -= MIKASA_CLOCK_HZ;
-return TRUE;
+if (rate == 0)
+    return 0;
+/* With the 32.768 kHz time base, RS=1 and RS=2 alias RS=8 and RS=9. */
+if (rate < 3)
+    rate += 7;
+return 32768u >> (rate - 1);
 }
 
 static void mikasa_rtc_update_irq (void)
@@ -3563,11 +3562,9 @@ if ((regc & MIKASA_RTC_UF) && (regb & MIKASA_RTC_UIE))
     enabled |= MIKASA_RTC_UF;
 if (enabled) {
     mikasa_rtc_reg[MIKASA_RTC_INTR] |= MIKASA_RTC_IRQF;
-    mikasa_irq_summary |= MIKASA_RTC_INTBIT;
     }
 else {
     mikasa_rtc_reg[MIKASA_RTC_INTR] &= ~MIKASA_RTC_IRQF;
-    mikasa_irq_summary &= ~MIKASA_RTC_INTBIT;
     }
 mikasa_irq_update ();
 return;
@@ -3759,8 +3756,15 @@ uint8 events = 0;
 time_t now;
 struct tm *tm;
 
-if (mikasa_rtc_periodic_due ())
+uint32 hz = mikasa_rtc_periodic_hz ();
+uint32 next_hz = MIKASA_CLOCK_HZ;
+
+/* Account for the interval that just elapsed at its scheduled rate. */
+mikasa_rtc_periodic_accum += hz;
+if (mikasa_rtc_periodic_accum >= mikasa_clock_service_hz) {
+    mikasa_rtc_periodic_accum %= mikasa_clock_service_hz;
     events |= MIKASA_RTC_PF;
+    }
 now = time (NULL);
 if (now != mikasa_rtc_last_update) {
     mikasa_rtc_last_update = now;
@@ -3777,9 +3781,20 @@ if (events != 0) {
     mikasa_rtc_reg[MIKASA_RTC_INTR] |= events;
     mikasa_rtc_update_irq ();
     }
-mikasa_uart_poll ();
-mikasa_pit_tick ();
-sim_activate (uptr, sim_rtcn_calb (MIKASA_CLOCK_HZ, MIKASA_CLOCK_TMR));
+mikasa_poll_accum += MIKASA_CLOCK_HZ;
+if (mikasa_poll_accum >= mikasa_clock_service_hz) {
+    mikasa_poll_accum -= mikasa_clock_service_hz;
+    mikasa_uart_poll ();
+    mikasa_pit_tick ();
+    }
+if ((mikasa_rtc_reg[MIKASA_RTC_STATUSB] & MIKASA_RTC_PIE) && hz > next_hz)
+    next_hz = hz;
+if (next_hz != mikasa_clock_service_hz) {
+    mikasa_poll_accum = mikasa_poll_accum * next_hz / mikasa_clock_service_hz;
+    mikasa_rtc_periodic_accum = mikasa_rtc_periodic_accum * next_hz / mikasa_clock_service_hz;
+    mikasa_clock_service_hz = next_hz;
+    }
+sim_activate (uptr, sim_rtcn_calb (mikasa_clock_service_hz, MIKASA_CLOCK_TMR));
 return SCPE_OK;
 }
 
@@ -5753,7 +5768,12 @@ return;
 static void mikasa_irq_update (void)
 {
 uint32 active = mikasa_irq_summary & mikasa_irq_mask;
+uint32 rtc = (mikasa_rtc_reg[MIKASA_RTC_INTR] & MIKASA_RTC_IRQF) ? 1u : 0;
 uint32 pic = mikasa_pic_pending () ? 1u : 0;
+t_bool vms_clock = (pal_type == PAL_VMS) && mikasa_pal_uses_simh_ipl ();
+
+if (!vms_clock && rtc)
+    active |= mikasa_irq_mask & MIKASA_SRM_RTC_INTBIT;
 
 int_req[MIKASA_ICU_HWRE_LEVEL] =
     (int_req[MIKASA_ICU_HWRE_LEVEL] & ~mikasa_icu_int_req_bits) | active;
@@ -5761,6 +5781,11 @@ mikasa_icu_int_req_bits = active;
 int_req[MIKASA_PIC_HWRE_LEVEL] =
     (int_req[MIKASA_PIC_HWRE_LEVEL] & ~mikasa_pic_int_req_bits) | pic;
 mikasa_pic_int_req_bits = pic;
+/* Route the DS1287 directly to EV4 IRQ4 when the VMS PAL shim owns it. */
+rtc = vms_clock ? rtc : 0;
+int_req[MIKASA_RTC_HWRE_LEVEL] =
+    (int_req[MIKASA_RTC_HWRE_LEVEL] & ~mikasa_rtc_int_req_bits) | rtc;
+mikasa_rtc_int_req_bits = rtc;
 sim_debug (MIKASA_DBG_IO, &mikasa_dev,
     "ICU update summary=%04X mask=%04X active=%04X pic=%u icu_hwre=%u pic_hwre=%u\n",
     mikasa_irq_summary, mikasa_irq_mask, active, pic, MIKASA_ICU_HWRE_LEVEL,
@@ -5838,6 +5863,15 @@ return;
 
 static void mikasa_ncr_set_sip (uint8 sist0, uint8 sist1)
 {
+/* Masked nonfatal initiator events latch status without claiming SIP.
+   Otherwise an enabled phase mismatch can be stranded behind a masked CMP. */
+uint8 masked0 = sist0 & (MIKASA_NCR_SIST0_CMP | MIKASA_NCR_SIST0_SEL |
+    MIKASA_NCR_SIST0_RSL) & ~mikasa_ncr_reg[MIKASA_NCR_REG_SIEN0];
+
+mikasa_ncr_reg[MIKASA_NCR_REG_SIST0] |= masked0;
+sist0 &= ~masked0;
+if (!sist0 && !sist1)
+    return;
 if (mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] & MIKASA_NCR_ISTAT_SIP) {
     mikasa_ncr_sist0_stack |= sist0;
     mikasa_ncr_sist1_stack |= sist1;
@@ -5943,11 +5977,6 @@ static void mikasa_ncr_dma_list_init (MIKASA_NCR_DMA_LIST *list)
 {
 memset (list, 0, sizeof (*list));
 return;
-}
-
-static uint32 mikasa_ncr_move_op_for_phase (uint32 phase)
-{
-return (phase << MIKASA_NCR_BM_PHASE_SHIFT) & MIKASA_NCR_BM_PHASE_MASK;
 }
 
 static uint32 mikasa_ncr_op_phase (uint32 op)
@@ -6637,8 +6666,15 @@ static void mikasa_ncr_script_reg_op (uint32 op,
 uint32 group = op & MIKASA_NCR_REGOP_GROUP_MASK;
 uint32 reg = (op >> 16) & 0x7F;
 uint8 data = (uint8) (op >> 8);
-uint8 old = mikasa_ncr_reg[reg & (MIKASA_NCR_REG_SIZE - 1)];
+uint8 old = mikasa_ncr_reg[reg];
 uint8 val;
+
+/* An executing register-source operation reads the chip, including
+   read-to-clear latches such as CTEST2.SIGP. A MOVE immediate has no
+   register source, and lookahead must not acknowledge an interrupt. */
+if (state->side_effects && group != MIKASA_NCR_SFBR_REG &&
+    (op & MIKASA_NCR_ALU_OP_MASK) != MIKASA_NCR_ALU_LOAD)
+    old = mikasa_ncr_read_b (reg);
 
 switch (group) {
     case MIKASA_NCR_SFBR_REG:
@@ -6770,7 +6806,8 @@ if ((op & (MIKASA_NCR_TC_DATA | MIKASA_NCR_TC_PHASE)) != 0) {
         }
     return do_it;
     }
-return TRUE;
+/* With no comparison, IF TRUE is unconditional and IF FALSE is a NOP. */
+return want_true;
 }
 
 static t_bool mikasa_ncr_advance_script (uint32 *dsp, uint32 op, uint32 arg,
@@ -6826,6 +6863,7 @@ if ((op & MIKASA_NCR_BM_TYPE_MASK) == MIKASA_NCR_BM_TYPE) {
             op, arg, &count, &addr))
             return FALSE;
         if (count != 0) {
+            state->sfbr = (state->phase == MIKASA_NCR_PHASE_STS) ? state->status : 0;
             if (!mikasa_pci_dma_write_byte (addr, state->sfbr))
                 return FALSE;
             mikasa_ncr_set_sfbr (state->sfbr);
@@ -6845,12 +6883,13 @@ if ((op & 0xFF000000u) == MIKASA_NCR_SCR_WAIT_DISC) {
     if (state->side_effects) {
         mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL2] &= ~MIKASA_NCR_SCNTL2_SDU;
         mikasa_ncr_reg[MIKASA_NCR_REG_SSTAT2] |= MIKASA_NCR_SSTAT2_LDSC;
+        mikasa_ncr_clear_transaction ();
         mikasa_ncr_set_connected (FALSE);
         }
     *dsp = next;
     return TRUE;
     }
-if ((op & 0xFF000000u) == MIKASA_NCR_SCR_WAIT_RESEL) {
+if ((op & (0xFF000000u & ~MIKASA_NCR_SCR_REL)) == MIKASA_NCR_SCR_WAIT_RESEL) {
     uint32 jump = (op & MIKASA_NCR_SCR_REL) ? next + mikasa_ncr_sext24 (arg) :
         arg;
 
@@ -6897,7 +6936,7 @@ switch (group) {
         return TRUE;
 
     case MIKASA_NCR_TC_CALL:
-        if (*sp < MIKASA_NCR_SCRIPT_STACK)
+        if (!state->side_effects && *sp < MIKASA_NCR_SCRIPT_STACK)
             stack[(*sp)++] = next;
         if (state->side_effects)
             mikasa_ncr_set_reg_l (MIKASA_NCR_REG_TEMP, next);
@@ -6906,15 +6945,11 @@ switch (group) {
         return TRUE;
 
     case MIKASA_NCR_TC_RETURN:
-        if (*sp != 0) {
+        if (!state->side_effects && *sp != 0) {
             *dsp = stack[--(*sp)];
             return TRUE;
             }
-        if (state->side_effects) {
-            *dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_TEMP);
-            return TRUE;
-            }
-        *dsp = next;
+        *dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_TEMP);
         return TRUE;
 
     case MIKASA_NCR_TC_INT:
@@ -6958,7 +6993,8 @@ return;
 }
 
 static t_bool mikasa_ncr_scan_script (uint32 dsp, uint32 dsa, uint32 phase,
-    t_bool side_effects, t_bool stop_on_select, MIKASA_NCR_SCRIPT_SCAN *scan)
+    t_bool side_effects, t_bool stop_on_select, uint32 byte_limit,
+    MIKASA_NCR_SCRIPT_SCAN *scan)
 {
 uint32 stack[MIKASA_NCR_SCRIPT_STACK];
 MIKASA_NCR_SCRIPT_STATE state;
@@ -6978,20 +7014,22 @@ for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
     uint32 next;
     uint32 group;
 
-    if (!mikasa_ncr_fetch_script (dsp, &op, &arg, side_effects))
+    if (!mikasa_ncr_fetch_script (dsp, &op, &arg, state.side_effects))
         return FALSE;
     if ((op & MIKASA_NCR_TC_GROUP_MASK) == MIKASA_NCR_SCR_SEL_ABS) {
         uint32 sel = (op >> 16) & 0x0Fu;
         t_bool table = FALSE;
 
         if (op & 0x02000000u) {
-            uint32 table_addr = (dsa + mikasa_ncr_sext24 (op)) & ~3u;
+            uint32 select_dsa = state.side_effects ?
+                mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA) : dsa;
+            uint32 table_addr = (select_dsa + mikasa_ncr_sext24 (op)) & ~3u;
 
             if (!mikasa_pci_dma_read_long (table_addr, &sel))
                 return FALSE;
             table = TRUE;
             }
-        if (side_effects)
+        if (state.side_effects)
             mikasa_ncr_select_latches (op, table ? sel : (sel << 16),
                 table);
         scan->target = table ? ((sel >> 16) & MIKASA_NCR_SDID_WRITABLE) :
@@ -7015,26 +7053,36 @@ for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
                 return TRUE;
             continue;
             }
+        if (state.side_effects)
+            dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
         if (!mikasa_ncr_resolve_move (dsa, op, arg, &count, &addr))
             return FALSE;
         seen_move = TRUE;
-        if (op & MIKASA_NCR_BM_TABLE) {
-            if (!scan->table_valid) {
-                scan->table_valid = TRUE;
-                scan->table_off = mikasa_ncr_sext24 (arg);
-                }
-            }
-        else if (!scan->direct_valid) {
-            scan->direct_valid = TRUE;
-            scan->direct_count = count;
-            scan->direct_addr = addr;
-            }
         if (!mikasa_ncr_dma_list_append (&scan->moves, count, addr, op))
             return FALSE;
         scan->phase_next_valid = TRUE;
         scan->phase_next_dsp = mikasa_ncr_next_script_addr (dsp, op);
+        if (state.side_effects && !stop_on_select) {
+            /* Suspend at the COMMAND MOVE until its CDB has been consumed.
+               For DATA, collect subsequent descriptors without executing
+               instructions past the data still to be transferred. */
+            if (phase == MIKASA_NCR_PHASE_CMD ||
+                (byte_limit && scan->moves.bytes >= byte_limit))
+                return TRUE;
+            if (!byte_limit)
+                state.side_effects = FALSE;
+            }
         }
     group = op & MIKASA_NCR_TC_GROUP_MASK;
+    /* A WHEN following MESSAGE OUT samples the next target handshake.
+       Resume at the comparison with the next phase instead of collecting
+       later MESSAGE OUT moves against the old phase. */
+    if (phase == MIKASA_NCR_PHASE_MSG_OUT && seen_move &&
+        (op & 0xC0000000u) == MIKASA_NCR_TC_JUMP &&
+        (op & MIKASA_NCR_TC_WAIT)) {
+        scan->phase_next_dsp = dsp;
+        return TRUE;
+        }
     if ((group == MIKASA_NCR_TC_INT) &&
         ((op & MIKASA_NCR_TC_INTFLY) == 0) &&
         mikasa_ncr_script_condition (op, &state)) {
@@ -7056,76 +7104,15 @@ for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
 return TRUE;
 }
 
-static t_bool mikasa_ncr_find_select (uint32 dsp, uint32 dsa, uint32 *target)
-{
-MIKASA_NCR_SCRIPT_SCAN scan;
-
-if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_SCRIPT_NO_PHASE, TRUE,
-    TRUE, &scan) || !scan.selected)
-    return FALSE;
-*target = scan.target;
-return TRUE;
-}
-
-static t_bool mikasa_ncr_find_direct_move (uint32 dsp, uint32 phase,
-    uint32 *count, uint32 *addr)
-{
-MIKASA_NCR_SCRIPT_SCAN scan;
-
-if (!mikasa_ncr_scan_script (dsp, mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA),
-    phase, FALSE, FALSE, &scan) || !scan.direct_valid)
-    return FALSE;
-*count = scan.direct_count;
-*addr = scan.direct_addr;
-return TRUE;
-}
-
-static t_bool mikasa_ncr_find_table_move (uint32 dsp, uint32 phase,
-    uint32 *table_off)
-{
-MIKASA_NCR_SCRIPT_SCAN scan;
-
-if (!mikasa_ncr_scan_script (dsp, mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA),
-    phase, FALSE, FALSE, &scan) || !scan.table_valid)
-    return FALSE;
-*table_off = scan.table_off;
-return TRUE;
-}
-
-static t_bool mikasa_ncr_find_linear_move (uint32 dsp, uint32 phase,
-    uint32 *table_off, uint32 *next_dsp)
-{
-uint32 i;
-
-for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
-    uint32 op;
-    uint32 arg;
-    uint32 next;
-
-    if (!mikasa_ncr_fetch_script (dsp, &op, &arg, FALSE))
-        return FALSE;
-    next = mikasa_ncr_next_script_addr (dsp, op);
-    if (((op & MIKASA_NCR_BM_TYPE_MASK) == MIKASA_NCR_BM_TYPE) &&
-        (mikasa_ncr_op_phase (op) == phase)) {
-        if ((op & MIKASA_NCR_BM_TABLE) == 0)
-            return FALSE;
-        *table_off = mikasa_ncr_sext24 (arg);
-        *next_dsp = next;
-        return TRUE;
-        }
-    dsp = next;
-    }
-return FALSE;
-}
-
 static t_bool mikasa_ncr_collect_moves (uint32 dsp, uint32 dsa, uint32 phase,
-    MIKASA_NCR_DMA_LIST *list)
+    uint32 byte_limit, MIKASA_NCR_DMA_LIST *list, uint32 *next_dsp)
 {
 MIKASA_NCR_SCRIPT_SCAN scan;
 
-if (!mikasa_ncr_scan_script (dsp, dsa, phase, FALSE, FALSE, &scan))
+if (!mikasa_ncr_scan_script (dsp, dsa, phase, TRUE, FALSE, byte_limit, &scan))
     return FALSE;
 *list = scan.moves;
+*next_dsp = scan.phase_next_dsp;
 return list->count != 0;
 }
 
@@ -7135,7 +7122,7 @@ static t_bool mikasa_ncr_find_phase_int (uint32 dsp, uint32 phase,
 MIKASA_NCR_SCRIPT_SCAN scan;
 
 if (!mikasa_ncr_scan_script (dsp, mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA),
-    phase, FALSE, FALSE, &scan))
+    phase, FALSE, FALSE, 0, &scan))
     return FALSE;
 if (require_move) {
     if (!scan.phase_int_valid)
@@ -7147,16 +7134,6 @@ if (!scan.any_int_valid)
     return FALSE;
 *dsps = scan.any_int_dsps;
 return TRUE;
-}
-
-static uint32 mikasa_ncr_data_int_dsps (uint32 dsp, uint32 phase)
-{
-uint32 dsps;
-
-if (mikasa_ncr_find_phase_int (dsp, phase, TRUE, &dsps))
-    return dsps;
-return (phase == MIKASA_NCR_PHASE_DAT_OUT) ? MIKASA_NCR_DSPS_DAT_OUT :
-    MIKASA_NCR_DSPS_DAT_IN;
 }
 
 static uint32 mikasa_ncr_status_int_dsps (uint32 dsp)
@@ -7222,17 +7199,20 @@ mikasa_ncr_transaction.status = status;
 return;
 }
 
-static t_bool mikasa_ncr_do_msg_out (uint32 dsp, uint32 dsa)
+static t_bool mikasa_ncr_do_msg_out (uint32 *dsp, uint32 dsa)
 {
-MIKASA_NCR_DMA_LIST msg;
+MIKASA_NCR_SCRIPT_SCAN scan;
+MIKASA_NCR_DMA_LIST *msg = &scan.moves;
 uint8 buf[64];
 uint32 len;
 uint32 off = 0;
 
-if (!mikasa_ncr_collect_moves (dsp, dsa, MIKASA_NCR_PHASE_MSG_OUT, &msg))
+if (!mikasa_ncr_scan_script (*dsp, dsa, MIKASA_NCR_PHASE_MSG_OUT, FALSE,
+    FALSE, 0, &scan) || !scan.phase_next_valid)
     return TRUE;
-len = (msg.bytes > sizeof (buf)) ? sizeof (buf) : msg.bytes;
-if ((len != 0) && !mikasa_ncr_read_dma_list_offset (&msg, 0, buf, len))
+*dsp = scan.phase_next_dsp;
+len = (msg->bytes > sizeof (buf)) ? sizeof (buf) : msg->bytes;
+if ((len != 0) && !mikasa_ncr_read_dma_list_offset (msg, 0, buf, len))
     return FALSE;
 while (off < len) {
     uint8 msgb = buf[off];
@@ -7264,7 +7244,7 @@ while (off < len) {
         }
     off++;
     }
-if (!mikasa_ncr_discard_scsi_data (&msg))
+if (!mikasa_ncr_discard_scsi_data (msg))
     return FALSE;
 if (mikasa_ncr_transaction.tag_valid)
     sim_debug (MIKASA_DBG_PCI, &mikasa_dev,
@@ -7277,6 +7257,33 @@ else
         "NCR MESSAGE OUT lun=%u\n", mikasa_ncr_transaction.lun);
 mikasa_ncr_reg[MIKASA_NCR_REG_SOCL] &= ~MIKASA_NCR_SOCL_ATN;
 mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] &= ~MIKASA_NCR_SOCL_ATN;
+return TRUE;
+}
+
+/* Maximum bytes requested by CDBs with a fixed transfer or allocation
+   length. Other commands determine the extent from the SCRIPTS moves. */
+static t_bool mikasa_ncr_transfer_limit (const uint8 *cdb, uint32 *limit)
+{
+switch (cdb[0]) {
+    case 0x03: case 0x12: case 0x15: case 0x1A:
+        *limit = cdb[4];
+        break;
+    case 0x08: case 0x0A:
+        *limit = (cdb[4] ? cdb[4] : 256u) * MIKASA_DKA_BLOCK_SIZE;
+        break;
+    case 0x55: case 0x5A:
+        *limit = mikasa_ncr_alloc_len10 (cdb);
+        break;
+    case 0x25:
+        *limit = 8;
+        break;
+    case 0x28: case 0x2A: case 0x2E:
+        *limit = (((uint32) cdb[7] << 8) | cdb[8]) * MIKASA_DKA_BLOCK_SIZE;
+        break;
+    default:
+        *limit = 0;
+        return FALSE;
+    }
 return TRUE;
 }
 
@@ -7332,44 +7339,6 @@ switch (cdb[0]) {
         }
 }
 
-static t_bool mikasa_ncr_write_phase_byte (uint32 dsp, uint32 dsa,
-    uint32 phase, uint32 def_off, uint8 val)
-{
-uint32 count;
-uint32 addr;
-uint32 off;
-
-if (!mikasa_ncr_find_table_move (dsp, phase, &off))
-    off = def_off;
-if ((off != M32) && mikasa_ncr_table_entry (dsa, off, &count, &addr) &&
-    (count != 0)) {
-    (void) mikasa_pci_dma_write_byte (addr, val);
-    mikasa_ncr_set_sfbr (val);
-    mikasa_ncr_finish_move (mikasa_ncr_move_op_for_phase (phase), addr,
-        count, 1);
-    return TRUE;
-    }
-if (mikasa_ncr_find_direct_move (dsp, phase, &count, &addr) &&
-    (count != 0)) {
-    (void) mikasa_pci_dma_write_byte (addr, val);
-    mikasa_ncr_set_sfbr (val);
-    mikasa_ncr_finish_move (mikasa_ncr_move_op_for_phase (phase), addr,
-        count, 1);
-    return TRUE;
-    }
-return FALSE;
-}
-
-static void mikasa_ncr_write_status_msg (uint32 dsp, uint32 dsa,
-    uint8 status)
-{
-(void) mikasa_ncr_write_phase_byte (dsp, dsa, MIKASA_NCR_PHASE_STS, 0x24,
-    status);
-(void) mikasa_ncr_write_phase_byte (dsp, dsa, MIKASA_NCR_PHASE_MSG_IN, M32,
-    0);
-return;
-}
-
 static t_bool mikasa_ncr_scsi_read (uint32 unit, uint32 lbn, uint32 blocks,
     const MIKASA_NCR_DMA_LIST *data)
 {
@@ -7386,16 +7355,17 @@ if ((uptr->flags & UNIT_ATT) == 0)
     return FALSE;
 if ((uptr->capac != 0) && (((t_uint64) lbn + blocks) > uptr->capac))
     return FALSE;
-if (sim_fseeko (uptr->fileref,
-    ((t_offset) lbn) * MIKASA_DKA_BLOCK_SIZE, SEEK_SET))
-    return FALSE;
 
 while (bytes_left != 0) {
     uint32 chunk = (bytes_left > sizeof (buf)) ? sizeof (buf) :
         (uint32) bytes_left;
 
-    if (sim_fread (buf, 1, chunk, uptr->fileref) != chunk)
+    t_seccnt sectors = (chunk + MIKASA_DKA_BLOCK_SIZE - 1) / MIKASA_DKA_BLOCK_SIZE;
+    t_seccnt read;
+
+    if (sim_disk_rdsect (uptr, lbn, buf, &read, sectors) != SCPE_OK || read != sectors)
         return FALSE;
+    lbn += sectors;
     if (chunk != 0)
         mikasa_ncr_set_sfbr (buf[chunk - 1]);
     if (!mikasa_ncr_write_dma_list_offset (data, done, buf, chunk))
@@ -7432,22 +7402,29 @@ if ((uptr->capac != 0) && (((t_uint64) lbn + blocks) > uptr->capac)) {
     *status = 2;
     return TRUE;
     }
-if (sim_fseeko (uptr->fileref,
-    ((t_offset) lbn) * MIKASA_DKA_BLOCK_SIZE, SEEK_SET))
-    return FALSE;
 
 while (bytes_left != 0) {
     uint32 chunk = (bytes_left > sizeof (buf)) ? sizeof (buf) :
         (uint32) bytes_left;
 
+    t_seccnt sectors = (chunk + MIKASA_DKA_BLOCK_SIZE - 1) / MIKASA_DKA_BLOCK_SIZE;
+    t_seccnt transferred;
+
+    if ((chunk % MIKASA_DKA_BLOCK_SIZE) &&
+        (sim_disk_rdsect (uptr, lbn + sectors - 1,
+            buf + (sectors - 1) * MIKASA_DKA_BLOCK_SIZE, &transferred, 1) != SCPE_OK ||
+        transferred != 1))
+        return FALSE;
     if (!mikasa_ncr_read_dma_list_offset (data, done, buf, chunk))
         return FALSE;
     if (latch && (chunk != 0)) {
         mikasa_ncr_set_output_latch (buf[0]);
         latch = FALSE;
         }
-    if (sim_fwrite (buf, 1, chunk, uptr->fileref) != chunk)
+    if (sim_disk_wrsect (uptr, lbn, buf, &transferred, sectors) != SCPE_OK ||
+        transferred != sectors)
         return FALSE;
+    lbn += sectors;
     done = done + chunk;
     bytes_left = bytes_left - chunk;
     }
@@ -7468,16 +7445,13 @@ if ((uptr->capac != 0) && (heads * sectors != 0))
     cylinders = ((uint32) uptr->capac) / (heads * sectors);
 switch (page_code) {
     case 0x01:                                      /* error recovery */
-        if (max < 12)
+        if (max < sizeof (scsi_disk_error_recovery_page))
             return 0;
-        buf[0] = 0x01;
-        buf[1] = 0x0A;
+        memcpy (buf, scsi_disk_error_recovery_page,
+            sizeof (scsi_disk_error_recovery_page));
         if (changeable)
-            return 12;
-        buf[2] = 0x80;                              /* AWRE */
-        buf[3] = 0x0B;                              /* read retry count */
-        buf[8] = 0x0B;                              /* write retry count */
-        return 12;
+            memset (buf + 2, 0, sizeof (scsi_disk_error_recovery_page) - 2);
+        return sizeof (scsi_disk_error_recovery_page);
 
     case 0x02:                                      /* disconnect/reconnect */
         if (max < 16)
@@ -7557,10 +7531,10 @@ if (page_code == 0x3F) {
 return mikasa_ncr_mode_page (unit, page_code, changeable, buf, max);
 }
 
-static t_bool mikasa_ncr_scsi_mode_sense (uint32 unit, const uint8 *cdb,
-    const MIKASA_NCR_DMA_LIST *data, t_bool ten)
+static uint32 mikasa_ncr_prepare_mode_sense (uint32 unit, const uint8 *cdb,
+    uint8 *buf, uint32 capacity, uint8 *status)
 {
-uint8 buf[256];
+t_bool ten = cdb[0] == 0x5A;
 UNIT *uptr = &dka_unit[unit];
 uint32 page_code = cdb[2] & 0x3F;
 uint32 page_control = (cdb[2] >> 6) & 3;
@@ -7570,10 +7544,9 @@ uint32 desc = (cdb[1] & 0x08) ? 0 : 8;
 uint32 pages;
 uint32 page_off = header + desc;
 uint32 total;
-uint32 len;
 uint32 blocks;
 
-memset (buf, 0, sizeof (buf));
+memset (buf, 0, capacity);
 if (uptr->flags & UNIT_RO)
     buf[ten ? 3 : 2] = 0x80;
 if (desc != 0) {
@@ -7586,19 +7559,20 @@ if (desc != 0) {
     mikasa_ncr_write_be24 (&buf[header + 5], MIKASA_DKA_BLOCK_SIZE);
     }
 pages = mikasa_ncr_mode_pages (unit, page_code, page_control == 1,
-    buf + page_off, sizeof (buf) - page_off);
+    buf + page_off, capacity - page_off);
 if ((pages == 0) && (page_code != 0x00)) {
     mikasa_ncr_set_sense (unit, 0x05, 0x24, 0x00);
-    return FALSE;
+    *status = 2;
+    return 0;
     }
 total = page_off + pages;
 if (ten)
     mikasa_ncr_write_be16 (buf, total - 2);
 else
     buf[0] = (uint8) (total - 1);
-len = mikasa_ncr_min3 (data->bytes, alloc, total);
+*status = 0;
 mikasa_ncr_clear_sense (unit);
-return mikasa_ncr_write_scsi_data (data, buf, len);
+return (alloc < total) ? alloc : total;
 }
 
 static t_bool mikasa_ncr_scsi_read_format_capacities (uint32 unit,
@@ -7899,12 +7873,6 @@ switch (cdb[0]) {
         mikasa_ncr_clear_sense (unit);
         return TRUE;
 
-    case 0x1A:                                              /* MODE SENSE(6) */
-        if (mikasa_ncr_scsi_mode_sense (unit, cdb, data, FALSE))
-            return TRUE;
-        *status = 2;
-        return TRUE;
-
     case 0x1C:                                              /* RECEIVE DIAGNOSTIC RESULTS */
         len = mikasa_ncr_min3 (data->bytes,
             (((uint32) cdb[3]) << 8) | cdb[4], sizeof (buf));
@@ -8012,12 +7980,6 @@ switch (cdb[0]) {
         mikasa_ncr_clear_sense (unit);
         return mikasa_ncr_write_scsi_data (data, buf, len);
 
-    case 0x5A:                                              /* MODE SENSE(10) */
-        if (mikasa_ncr_scsi_mode_sense (unit, cdb, data, TRUE))
-            return TRUE;
-        *status = 2;
-        return TRUE;
-
     case 0x88:                                              /* READ(16) */
         lbn64 = mikasa_ncr_cdb_be64 (cdb, 2);
         blocks = mikasa_ncr_cdb_be32 (cdb, 10);
@@ -8114,7 +8076,7 @@ return mikasa_ncr_write_dma_list_zero (data);
 }
 
 static t_bool mikasa_ncr_run_control_script_phase (uint32 dsp, uint32 phase,
-    uint8 sfbr)
+    uint8 status)
 {
 uint32 stack[MIKASA_NCR_SCRIPT_STACK];
 MIKASA_NCR_SCRIPT_STATE state;
@@ -8124,7 +8086,8 @@ uint32 i;
 memset (stack, 0, sizeof (stack));
 memset (&state, 0, sizeof (state));
 state.phase = phase;
-state.sfbr = sfbr;
+state.sfbr = mikasa_ncr_reg[MIKASA_NCR_REG_SFBR];
+state.status = status;
 state.side_effects = TRUE;
 for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
     uint32 op;
@@ -8149,35 +8112,45 @@ for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
 return FALSE;
 }
 
-static t_bool mikasa_ncr_run_control_script (uint32 dsp)
-{
-return mikasa_ncr_run_control_script_phase (dsp, MIKASA_NCR_SCRIPT_NO_PHASE,
-    mikasa_ncr_reg[MIKASA_NCR_REG_SFBR]);
-}
-
 static t_bool mikasa_ncr_run_script (uint32 dsp)
 {
 uint32 dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
 uint32 cmd_count;
 uint32 cmd_move_count;
 uint32 cmd_addr;
-uint32 cmd_off;
-uint32 cmd_next_dsp = dsp;
-uint32 data_off;
+uint32 cmd_next_dsp;
 uint32 data_phase = MIKASA_NCR_PHASE_DAT_IN;
 uint32 target;
 uint32 i;
-uint32 data_dsps;
+uint32 data_next_dsp = 0;
 MIKASA_NCR_DMA_LIST data;
 MIKASA_NCR_SCRIPT_SCAN cmd_scan;
 t_bool has_data;
+t_bool mode_sense;
+uint8 mode_reply[256];
+uint32 byte_limit;
 uint8 cdb[16];
 uint8 status;
 
-if (!mikasa_ncr_find_select (dsp, dsa, &target)) {
+/* Execute the prefix once. Register operations and DMA copies are visible
+   even when the script stops at an interrupt or WAIT before selecting. */
+if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_SCRIPT_NO_PHASE, TRUE,
+    TRUE, 0, &cmd_scan)) {
     mikasa_ncr_clear_transaction ();
-    return mikasa_ncr_run_control_script (dsp);
+    return FALSE;
     }
+if (!cmd_scan.selected) {
+    mikasa_ncr_clear_transaction ();
+    if (cmd_scan.any_int_valid) {
+        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
+        return TRUE;
+        }
+    return mikasa_ncr_wait_reselect ||
+        (mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] & MIKASA_NCR_ISTAT_DIP);
+    }
+target = cmd_scan.target;
+/* The executed prefix may have installed a new descriptor table. */
+dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
 if ((target >= MIKASA_DKA_UNITS) || ((dka_unit[target].flags & UNIT_ATT) == 0)) {
     sim_debug (MIKASA_DBG_PCI, &mikasa_dev,
         "NCR target %u select timeout\n", target);
@@ -8189,33 +8162,33 @@ if ((target >= MIKASA_DKA_UNITS) || ((dka_unit[target].flags & UNIT_ATT) == 0)) 
     mikasa_ncr_set_sip (MIKASA_NCR_SIST0_UDC, MIKASA_NCR_SIST1_STO);
     return TRUE;
     }
+dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSP);
 mikasa_ncr_begin_transaction (dsp, dsa, target);
 mikasa_ncr_set_connected (TRUE);
 mikasa_ncr_set_sip (MIKASA_NCR_SIST0_CMP, 0);
-if (!mikasa_ncr_do_msg_out (dsp, dsa)) {
+if (!mikasa_ncr_do_msg_out (&dsp, dsa)) {
     mikasa_ncr_clear_transaction ();
     mikasa_ncr_set_connected (FALSE);
     return FALSE;
     }
-if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_PHASE_CMD, FALSE, FALSE,
-    &cmd_scan)) {
+if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_PHASE_CMD, TRUE, FALSE,
+    0, &cmd_scan)) {
     mikasa_ncr_clear_transaction ();
     mikasa_ncr_set_connected (FALSE);
     return FALSE;
     }
-if (cmd_scan.table_valid)
-    cmd_off = cmd_scan.table_off;
-else if (!mikasa_ncr_find_linear_move (dsp, MIKASA_NCR_PHASE_CMD, &cmd_off,
-    &cmd_next_dsp))
-    cmd_off = 0x0C;
-if (cmd_scan.phase_next_valid)
-    cmd_next_dsp = cmd_scan.phase_next_dsp;
-if (!mikasa_ncr_table_entry (dsa, cmd_off, &cmd_count, &cmd_addr) ||
-    (cmd_count == 0)) {
+if (!cmd_scan.moves.count) {
+    if (cmd_scan.any_int_valid) {
+        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
+        return TRUE;
+        }
     mikasa_ncr_clear_transaction ();
     mikasa_ncr_set_connected (FALSE);
     return FALSE;
     }
+cmd_next_dsp = cmd_scan.phase_next_dsp;
+cmd_addr = cmd_scan.moves.seg[0].addr;
+cmd_count = cmd_scan.moves.seg[0].count;
 cmd_move_count = cmd_count;
 if (cmd_count > sizeof (cdb))
     cmd_count = sizeof (cdb);
@@ -8227,20 +8200,23 @@ if (!mikasa_ncr_read_dma_buf (cmd_addr, cdb, cmd_count)) {
     }
 if (cmd_count != 0)
     mikasa_ncr_set_output_latch (cdb[0]);
-mikasa_ncr_finish_move (mikasa_ncr_move_op_for_phase (MIKASA_NCR_PHASE_CMD),
+mikasa_ncr_finish_move (cmd_scan.moves.seg[0].op,
     cmd_addr, cmd_move_count, cmd_count);
 has_data = mikasa_ncr_cmd_data_phase (cdb, &data_phase);
+mode_sense = !mikasa_ncr_transaction.lun && (cdb[0] == 0x1A || cdb[0] == 0x5A);
+if (mikasa_ncr_transfer_limit (cdb, &byte_limit) && !byte_limit)
+    has_data = FALSE;
+if (mode_sense) {
+    byte_limit = mikasa_ncr_prepare_mode_sense (target, cdb, mode_reply,
+        sizeof (mode_reply), &status);
+    has_data = byte_limit != 0;
+    }
 mikasa_ncr_dma_list_init (&data);
-if (has_data && !mikasa_ncr_collect_moves (dsp, dsa, data_phase, &data)) {
-    uint32 data_count = 0;
-    uint32 data_addr = 0;
-
-    mikasa_ncr_dma_list_init (&data);
-    if (!mikasa_ncr_find_table_move (dsp, data_phase, &data_off))
-        data_off = (data_phase == MIKASA_NCR_PHASE_DAT_OUT) ? 0x14 : 0x1C;
-    if (mikasa_ncr_table_entry (dsa, data_off, &data_count, &data_addr))
-        (void) mikasa_ncr_dma_list_append (&data, data_count, data_addr,
-            mikasa_ncr_move_op_for_phase (data_phase));
+if (has_data && !mikasa_ncr_collect_moves (cmd_next_dsp, dsa, data_phase,
+    byte_limit, &data, &data_next_dsp)) {
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_set_connected (FALSE);
+    return FALSE;
     }
 
 sim_debug (MIKASA_DBG_PCI, &mikasa_dev,
@@ -8257,6 +8233,11 @@ if (mikasa_ncr_transaction.lun != 0) {
         status = 2;
         (void) mikasa_ncr_write_dma_list_zero (&data);
         }
+    }
+else if (mode_sense) {
+    if (has_data && !mikasa_ncr_write_scsi_data (&data, mode_reply,
+        (byte_limit < data.bytes) ? byte_limit : data.bytes))
+        return FALSE;
     }
 else if (!mikasa_ncr_scsi_cmd (target, cdb, &data, &status)) {
     status = 2;
@@ -8289,10 +8270,10 @@ if (data.bytes != 0) {
             MIKASA_NCR_PHASE_STS);
         return TRUE;
         }
-    data_dsps = mikasa_ncr_data_int_dsps (dsp, data_phase);
-    mikasa_ncr_disc_track_completion (target, mikasa_ncr_transaction.lun,
-        cdb, &data, status, data_dsps, data_resid);
-    mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, data_dsps);
+    mikasa_ncr_latch_phase (MIKASA_NCR_PHASE_STS, MIKASA_NCR_PHASE_STS);
+    if (!mikasa_ncr_run_control_script_phase (data_next_dsp,
+        MIKASA_NCR_PHASE_STS, status))
+        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_BF, data_next_dsp);
     }
 else {
     uint32 status_dsps = mikasa_ncr_status_int_dsps (cmd_next_dsp);
@@ -8381,19 +8362,11 @@ return TRUE;
 static void mikasa_ncr_start_script (uint32 dsp)
 {
 if (mikasa_ncr_transaction.status_pending) {
-    uint32 status_dsp = dsp;
-    uint32 status_dsa = mikasa_ncr_transaction.dsa;
     uint8 status = mikasa_ncr_transaction.status;
 
     mikasa_ncr_transaction.status_pending = FALSE;
     mikasa_ncr_latch_phase (MIKASA_NCR_PHASE_STS,
         MIKASA_NCR_PHASE_STS);
-    /*
-     * Data-phase commands defer STATUS/MESSAGE completion here; write both
-     * bytes through the script table/direct MOVE targets so firmware-side
-     * completion structures see the same data path as no-data commands.
-     */
-    mikasa_ncr_write_status_msg (status_dsp, status_dsa, status);
     mikasa_ncr_trace_script (dsp);
     if (!mikasa_ncr_run_control_script_phase (dsp,
         MIKASA_NCR_PHASE_STS, status)) {
@@ -9244,11 +9217,15 @@ return;
 
 static uint8 mikasa_isa_read (uint32 port)
 {
-uint32 irr = (~mikasa_irq_summary) & M16;
+uint32 irr = mikasa_irq_summary;
 uint32 imr = mikasa_irq_mask | MIKASA_ISA_ICU_PRESENT;
 uint32 reg;
 uint8 val;
 
+if ((mikasa_rtc_reg[MIKASA_RTC_INTR] & MIKASA_RTC_IRQF) &&
+    !(pal_type == PAL_VMS && mikasa_pal_uses_simh_ipl ()))
+    irr |= MIKASA_SRM_RTC_INTBIT;
+irr = (~irr) & M16;
 if (mikasa_ncr_io_read (port, &val))
     return val;
 if (mikasa_tulip_io_read (port, &val))
@@ -18130,7 +18107,9 @@ MIKASA_PUBLIC_VECTOR_SECTION *sections = NULL;
 uint32 *section_count = NULL;
 uint32 i;
 
-if (pa == NULL)
+/* Fixed image aliases belong to the assisted bootstrap. On a real SRM
+   boot OpenVMS can use the same addresses for stack or paged code. */
+if (mikasa_reference_boot_active || pa == NULL)
     return FALSE;
 map_va = mikasa_vms_canonical_system_va (va);
 if (mikasa_va_in_range (map_va, MIKASA_SYSBOOT_S0_STABLE_ALIAS_VA,
@@ -48196,6 +48175,14 @@ t_uint64 filecache_bytes = 0;
 if ((resv == NULL) || (max_resv == 0))
     return 0;
 mikasa_reserve_srm_tables (resv, max_resv, &count);
+if (mikasa_reference_boot_active && mikasa_srm_bootstrap_pal &&
+    mikasa_pal_valid_phys (mikasa_hwrpb_pa + HWRPB_CONFIG_DATA_OFF, 8)) {
+    t_uint64 header = ReadPQ (mikasa_hwrpb_pa + HWRPB_CONFIG_DATA_OFF);
+
+    if (header && mikasa_pal_valid_phys (header, MIKASA_EISA_HEADER_BYTES))
+        mikasa_add_boot_reservation (resv, max_resv, &count, header,
+            MIKASA_EISA_HEADER_BYTES, HWRPB_PMR_USAGE_CONSOLE, "eisa-header");
+    }
 mikasa_add_boot_reservation (resv, max_resv, &count, MIKASA_PT_SPACE_PA,
     MIKASA_PT_SPACE_SIZE, HWRPB_PMR_USAGE_CONSOLE, "boot-pt");
 mikasa_add_boot_reservation (resv, max_resv, &count,
@@ -49765,7 +49752,10 @@ if (!mikasa_va_in_range (map_va, MIKASA_SYSBOOT_SYSTEM_VA,
         mikasa_sysboot_pfn_color_array_storage_bytes ()))
         *pa = mikasa_sysboot_pfn_color_array_pa () +
             (map_va - MIKASA_SYSBOOT_PFN_COLOR_ARRAY_VA);
-    else if (mikasa_va_in_range (map_va, MIKASA_SYSBOOT_NPP_VA,
+    /* Only the assisted bootstrap reserves a fixed backing range for
+       nonpaged pool. OpenVMS can reuse these VAs for pageable tables. */
+    else if (!mikasa_reference_boot_active &&
+        mikasa_va_in_range (map_va, MIKASA_SYSBOOT_NPP_VA,
         MIKASA_SYSBOOT_NPP_SIZE))
         *pa = MIKASA_SYSBOOT_NPP_PA + (map_va - MIKASA_SYSBOOT_NPP_VA);
     else
@@ -52817,12 +52807,17 @@ WritePQ (hwrpb_pa + 0x078, vptb);
 WritePQ (hwrpb_pa + 0x090, 1);
 WritePQ (hwrpb_pa + 0x098, pcs_size);
 WritePQ (hwrpb_pa + 0x0A0, pcs_off);
-WritePQ (hwrpb_pa + 0x0A8, 1);
-WritePQ (hwrpb_pa + 0x0B0, MIKASA_CTB_SIZE);
-WritePQ (hwrpb_pa + 0x0B8, MIKASA_CTB_OFF);
+/* SRM describes the selected console in its native CTB. */
+if (!mikasa_reference_boot_active) {
+    WritePQ (hwrpb_pa + 0x0A8, 1);
+    WritePQ (hwrpb_pa + 0x0B0, MIKASA_CTB_SIZE);
+    WritePQ (hwrpb_pa + 0x0B8, MIKASA_CTB_OFF);
+    }
 WritePQ (hwrpb_pa + HWRPB_CRB_OFFSET_OFF, MIKASA_CRB_OFF);
 WritePQ (hwrpb_pa + 0x0C8, MIKASA_MDDT_OFF);
-WritePQ (hwrpb_pa + 0x0D0, 0);
+/* SRM supplies the configuration table address on the reference path. */
+if (!mikasa_reference_boot_active)
+    WritePQ (hwrpb_pa + HWRPB_CONFIG_DATA_OFF, 0);
 WritePQ (hwrpb_pa + 0x0D8, 0);
 /* APB installs the SWRPB and SYSBOOT relocates it into system space. */
 if (!mikasa_reference_boot_active)
@@ -52848,10 +52843,12 @@ sim_debug (MIKASA_DBG_IO, &mikasa_dev,
     (unsigned long long) ReadPQ (proc_pa + MIKASA_HWRPB_PCS_PROC_TYPE),
     (unsigned long long) ReadPQ (proc_pa + MIKASA_HWRPB_PCS_PROC_VAR));
 
-WritePQ (ctb_pa + 0x000, HWRPB_CTB_TYPE_TERMINAL);
-WritePQ (ctb_pa + 0x008, 0);
-WritePQ (ctb_pa + 0x018, MIKASA_CTB_TERM_SIZE);
-WritePQ (ctb_pa + 0x038, 9600);
+if (!mikasa_reference_boot_active) {
+    WritePQ (ctb_pa + 0x000, HWRPB_CTB_TYPE_TERMINAL);
+    WritePQ (ctb_pa + 0x008, 0);
+    WritePQ (ctb_pa + 0x018, MIKASA_CTB_TERM_SIZE);
+    WritePQ (ctb_pa + 0x038, 9600);
+    }
 return;
 }
 
@@ -60785,6 +60782,7 @@ static t_bool mikasa_disk_read (uint32 unit, t_uint64 lbn, t_uint64 bytes,
 {
 UNIT *uptr;
 t_uint64 blocks;
+t_seccnt transferred;
 
 *done = 0;
 *status = 0;
@@ -60809,20 +60807,21 @@ if ((uptr->capac != 0) && ((lbn + blocks) > uptr->capac)) {
     bytes = blocks * MIKASA_DKA_BLOCK_SIZE;
     *status |= HWRPB_CRB_IO_STS_EOD;
     }
-if (sim_fseeko (uptr->fileref, ((t_offset) lbn) * MIKASA_DKA_BLOCK_SIZE,
-    SEEK_SET))
+if (lbn > M32 || blocks > M32 || (blocks - 1) > M32 - lbn)
     return FALSE;
-if (sim_fread (buf, 1, (size_t) bytes, uptr->fileref) != (size_t) bytes)
+if (sim_disk_rdsect (uptr, (t_lba) lbn, buf, &transferred, (t_seccnt) blocks) != SCPE_OK ||
+    transferred != blocks)
     return FALSE;
 *done = bytes;
 return TRUE;
 }
 
 static t_bool mikasa_disk_write (uint32 unit, t_uint64 lbn, t_uint64 bytes,
-    const uint8 *buf, t_uint64 *done, t_uint64 *status)
+    uint8 *buf, t_uint64 *done, t_uint64 *status)
 {
 UNIT *uptr;
 t_uint64 blocks;
+t_seccnt transferred;
 
 *done = 0;
 *status = 0;
@@ -60847,10 +60846,10 @@ if ((uptr->capac != 0) && ((lbn + blocks) > uptr->capac)) {
     bytes = blocks * MIKASA_DKA_BLOCK_SIZE;
     *status |= HWRPB_CRB_IO_STS_EOD;
     }
-if (sim_fseeko (uptr->fileref, ((t_offset) lbn) * MIKASA_DKA_BLOCK_SIZE,
-    SEEK_SET))
+if (lbn > M32 || blocks > M32 || (blocks - 1) > M32 - lbn)
     return FALSE;
-if (sim_fwrite (buf, 1, (size_t) bytes, uptr->fileref) != (size_t) bytes)
+if (sim_disk_wrsect (uptr, (t_lba) lbn, buf, &transferred, (t_seccnt) blocks) != SCPE_OK ||
+    transferred != blocks)
     return FALSE;
 *done = bytes;
 return TRUE;
@@ -62436,6 +62435,59 @@ sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
 return;
 }
 
+/* SRM SET_TERM_INT returns the previous CTB interrupt enables.  The
+   transmit and receive SCB vector fields carry the enable in bit 63. */
+static t_uint64 mikasa_console_set_term_intr (t_uint64 unit, t_uint64 mask)
+{
+t_uint64 offset, ctb, tx_vector, rx_vector, previous;
+uint32 tx = mask & 3;
+uint32 rx = (mask >> 8) & 3;
+uint8 irq = 1u << MIKASA_UART_IRQ;
+
+if (unit != 0 || (mask & ~0x303ULL) ||
+    !mikasa_pal_valid_phys (mikasa_hwrpb_pa, 0xC0))
+    return Q_SIGN;
+offset = ReadPQ (mikasa_hwrpb_pa + 0xB8);
+if (!offset || offset > MIKASA_HWRPB_SIZE - 0x38 ||
+    ReadPQ (mikasa_hwrpb_pa + 0xB0) < 0x38)
+    return Q_SIGN;
+ctb = mikasa_hwrpb_pa + offset;
+if (!mikasa_pal_valid_phys (ctb, 0x38))
+    return Q_SIGN;
+tx_vector = ReadPQ (ctb + 0x28);
+rx_vector = ReadPQ (ctb + 0x30);
+previous = (tx_vector >> 63) | ((rx_vector >> 63) << 1);
+if (tx == 1 && rx == 1)
+    return previous;
+if (tx != 1) {
+    if (tx & 2) {
+        if (!(mikasa_uart_ier & MIKASA_UART_IER_THRE))
+            mikasa_uart_thre_irq = TRUE;
+        mikasa_uart_ier |= MIKASA_UART_IER_THRE | MIKASA_UART_IER_MS;
+        }
+    else
+        mikasa_uart_ier &= ~(MIKASA_UART_IER_THRE | MIKASA_UART_IER_MS);
+    tx_vector = (tx_vector & ~Q_SIGN) | ((tx & 2) ? Q_SIGN : 0);
+    if ((tx_vector >> 63) != (previous & 1))
+        mikasa_write_phys_quad (ctb + 0x28, tx_vector);
+    }
+if (rx != 1) {
+    if (rx & 2)
+        mikasa_uart_ier |= MIKASA_UART_IER_RDA;
+    else
+        mikasa_uart_ier &= ~MIKASA_UART_IER_RDA;
+    rx_vector = (rx_vector & ~Q_SIGN) | ((rx & 2) ? Q_SIGN : 0);
+    if ((rx_vector >> 63) != (previous >> 1))
+        mikasa_write_phys_quad (ctb + 0x30, rx_vector);
+    }
+if ((rx_vector | tx_vector) & Q_SIGN)
+    mikasa_pic_imr[0] &= ~irq;
+else
+    mikasa_pic_imr[0] |= irq;
+mikasa_uart_update_irq ();
+return previous;
+}
+
 static t_stat mikasa_console_callback (void)
 {
 uint32 fnc = (uint32) R[16];
@@ -62481,14 +62533,21 @@ switch (fnc) {
             (((uint32) R[25]) == 2) &&
             mikasa_sysboot_synch_int_ret (R[26]))
             return mikasa_sysboot_synch_int_op1 (R[26]);
-        c = sim_poll_kbd ();
-        if (c >= SCPE_KFLAG) {
-            c = c & 0xFF;
-            mikasa_note_sysboot_xdelta_input (c);
-            R[0] = ((t_uint64) c) & 0xFF;
+        if (R[17] == 0) {
+            mikasa_uart_poll ();
+            c = SCPE_OK;
+            if (mikasa_uart_rbr_valid) {
+                c = SCPE_KFLAG | mikasa_uart_rbr;
+                mikasa_uart_rbr_valid = FALSE;
+                mikasa_uart_update_irq ();
+                }
             }
-        else
-            R[0] = HWRPB_CRB_GETC_STS_CNR;
+        else {
+            c = sim_poll_kbd ();
+            if (c >= SCPE_KFLAG)
+                mikasa_note_sysboot_xdelta_input (c & M8);
+            }
+        R[0] = (c >= SCPE_KFLAG) ? (c & M8) : HWRPB_CRB_GETC_STS_CNR;
         if ((getc_trace_count < 128) &&
             ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) != 0)) {
             sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
@@ -62549,22 +62608,25 @@ switch (fnc) {
             int ch;
             t_stat r;
 
-            if (!mikasa_read_io_buffer ((R[18] + i) & M64, &chb, 1)) {
-                R[0] = 0;
+            if (!mikasa_read_io_buffer ((R[18] + i) & M64, &chb, 1))
                 break;
-                }
             ch = chb & 0xFF;
             r = sim_putchar_s (ch);
             if (r != SCPE_OK)
                 return r;
             mikasa_note_boot_console_char (ch);
+            /* A serial-console PUTS also drains the UART transmitter. */
+            if (R[17] == 0)
+                mikasa_uart_transmit_complete ();
             }
-        if (i == len)
-            R[0] = 1;
+        R[0] = i;
+        break;
+
+    case HWRPB_CRB_K_SET_TERM_INTR:
+        R[0] = mikasa_console_set_term_intr (R[17], R[18]);
         break;
 
     case HWRPB_CRB_K_RESET_TERM:
-    case HWRPB_CRB_K_SET_TERM_INTR:
     case HWRPB_CRB_K_SET_TERM_CTL:
     case HWRPB_CRB_K_PROCESS_KEYCODE:
     case HWRPB_CRB_K_PSWITCH:
@@ -63158,6 +63220,13 @@ static t_stat mikasa_pal_interrupt_post (uint32 type, uint32 vec,
 {
 t_stat r;
 
+/* OpenVMS vectors through the SCB and saves R2-R7 in its PAL frame. */
+if (pal_type == PAL_VMS) {
+    r = mikasa_pal_intexc (vec, MODE_K, newipl);
+    if (r == SCPE_OK)
+        mikasa_pal_ps |= MIKASA_PSV_IP;
+    return r;
+    }
 r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntInt],
     MODE_K, newipl & MIKASA_PSV_M_IPL);
 if (r == SCPE_OK) {
@@ -63287,25 +63356,30 @@ if ((lvl > IPL_HMAX) || ((lvl > IPL_SMAX) && (lvl < IPL_HMIN))) {
 if (lvl >= IPL_HMIN) {
     if ((mikasa_pal_live_hirr () & HIRR_M_HWR) == 0)
         return SCPE_OK;
+    if (lvl == IPL_HMIN + MIKASA_RTC_HWRE_LEVEL) {
+        mikasa_rtc_index = MIKASA_RTC_INTR;
+        (void) mikasa_rtc_read_data ();
+        return mikasa_pal_interrupt_post (MIKASA_INT_K_CLK,
+            MIKASA_SCB_TIMER, 0,
+            pal_type == PAL_VMS ? MIKASA_VMS_CLOCK_IPL : MIKASA_IPL_K_CLK);
+        }
     if (lvl == (IPL_HMIN + MIKASA_PIC_HWRE_LEVEL)) {
+        if (pal_type == PAL_VMS) {
+            /* Acknowledge the 8259 before entering the per-vector SCB handler. */
+            vec = MIKASA_SCB_IO + ((uint32) mikasa_pic_iack () << 4);
+            return mikasa_pal_interrupt_post (MIKASA_INT_K_DEV, vec, 0, lvl);
+            }
         lvl = MIKASA_IPL_K_DEV;
         vec = MIKASA_SCB_IO;
         }
     else if (lvl == (IPL_HMIN + MIKASA_ICU_HWRE_LEVEL)) {
-        uint32 active = mikasa_irq_summary & mikasa_irq_mask &
-            ev4_state.hier;
-        static const uint32 mikasa_irq_order[] = { 4, 5, 2, 1, 0 };
+        /* HIER gates the ICU pin. The board mask selects its sources. */
+        uint32 active = mikasa_irq_summary & mikasa_irq_mask;
+        static const uint32 mikasa_irq_order[] = { 5, 2, 1, 0 };
 
         for (i = 0; i < (sizeof (mikasa_irq_order) / sizeof (mikasa_irq_order[0])); i++) {
             uint32 irq = mikasa_irq_order[i];
             if (active & (1u << irq)) {
-                if (irq == 4) {
-                    mikasa_rtc_index = MIKASA_RTC_INTR;
-                    (void) mikasa_rtc_read_data ();
-                    lvl = MIKASA_IPL_K_CLK;
-                    vec = MIKASA_SCB_TIMER;
-                    break;
-                    }
                 if ((irq == 1) || (irq == 2)) {
                     lvl = MIKASA_IPL_K_DEV;
                     vec = MIKASA_SCB_IO;
@@ -63350,14 +63424,16 @@ if (lvl >= IPL_HMIN) {
 else if (lvl > 0) {
     if ((lvl == IPL_AST) &&
         (mikasa_pal_asten & mikasa_pal_astsr & mikasa_ast_map[mode])) {
-        uint32 astm = mikasa_ast_pri[mikasa_pal_astsr & MIKASA_PAL_AST_MASK];
+        uint32 pending = mikasa_pal_astsr & mikasa_pal_asten & mikasa_ast_map[mode];
+        uint32 astm = mikasa_ast_pri[pending];
 
         mikasa_pal_astsr = mikasa_pal_astsr & ~(1u << astm);
         ev5_astrr = mikasa_pal_astsr;
         vec = MIKASA_SCB_KAST + (astm << 4);
         }
     else {
-        mikasa_pal_sisr = mikasa_pal_sisr & ~(1u << lvl);
+        ev4_state.sirr &= ~(1u << lvl);
+        mikasa_pal_sisr = ev4_state.sirr;
         ev5_sirr = mikasa_pal_sisr & MIKASA_PAL_SISR_MASK;
         vec = MIKASA_SCB_SISR0 + (lvl << 4);
         }
@@ -63368,8 +63444,6 @@ else {
     }
 if (vec == 0)
     return SCPE_OK;
-if ((lvl == MIKASA_IPL_K_CLK) && (vec == MIKASA_SCB_TIMER))
-    return mikasa_pal_interrupt_post (MIKASA_INT_K_CLK, vec, 0, lvl);
 if (lvl == MIKASA_IPL_K_DEV)
     return mikasa_pal_interrupt_post (MIKASA_INT_K_DEV, vec, 0, lvl);
 return mikasa_pal_interrupt_post (MIKASA_INT_K_IP, vec, 0, lvl);
@@ -64974,6 +65048,11 @@ t_uint64 vptea;
 t_uint64 l1ptea, l2ptea, l3ptea;
 t_uint64 l1pte, l2pte;
 t_uint64 l1pt_pa;
+/* Console identity mappings are kernel-only bootstrap facilities. On a
+   less privileged access, preserve the page-table fault for OpenVMS. */
+t_bool process_va = mikasa_reference_boot_active && (va_sext == 0) &&
+    (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
+    (mikasa_pal_current_mode () != MODE_K);
 uint32 exc = 0;
 TLBENT *tlbp;
 static uint32 sysptbr_walk_trace = 0;
@@ -65062,13 +65141,16 @@ if (!mikasa_pal_valid_phys (l3ptea, sizeof (t_uint64))) {
     goto fallback;
     }
 *pte = ReadPQ (l3ptea);
-if (((*pte & PTE_V) != 0) ||
+/* A nonzero invalid leaf can hold the guest's paging state. Preserve
+   its access bits so the fault handler can bring the page into memory. */
+if (process_va || (mikasa_reference_boot_active && *pte != 0) ||
+    ((*pte & PTE_V) != 0) ||
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING))
     return 0;
 exc = (*pte & PTE_KRE) ? EXC_TNV : EXC_ACV;
 
 fallback:
-if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
+if (!process_va && (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     mikasa_pal_bootstrap_pte_fallback (va, pte)) {
     if (fallback_trace < 64) {
         sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
@@ -65164,7 +65246,9 @@ t_uint64 end_va = (R[16] + R[17]) & M64;
 
 if (pm <= cm)
     pm = cm;
-req = (acc << pm) | PTE_V;
+/* PROBE tests leaf access enables even for a nonresident page. The
+   actual load or store will fault if the translation is not valid. */
+req = acc << pm;
 if (mikasa_direct_apb) {
     if (!mikasa_boot_va_to_pte (R[16], &pte))
         return 0;
@@ -65187,6 +65271,9 @@ if (req & ~((uint32) pte))
 return 1;
 }
 
+/* These PAL calls execute as one simulator instruction. Validate the links
+   before setting the secondary interlock so a page fault can restart the
+   operation with the original header. */
 static t_int64 mikasa_pal_insqhil (void)
 {
 t_uint64 h = R[16];
@@ -65203,14 +65290,14 @@ if (ar & 06)
     ABORT (EXC_RSVO);
 if (ar & 01)
     return -1;
-WriteQ (h, ar | 1);
 a = (SEXT_L_Q (ar + h)) & M64;
 ReadAccQ (a, cm_wacc);
+WriteQ (h, ar | 1);
 WriteL (a + 4, (uint32) (d - a));
 WriteL (d, (uint32) (a - d));
 WriteL (d + 4, (uint32) (h - d));
 WriteL (h, (uint32) (d - h));
-return ((ar & M32) == 0) ? 0 : +1;
+return ((ar & M32) == 0);
 }
 
 static t_int64 mikasa_pal_insqtil (void)
@@ -65231,14 +65318,12 @@ if (ar & 06)
     ABORT (EXC_RSVO);
 if (ar & 01)
     return -1;
-WriteQ (h, ar | 1);
 c = ar >> 32;
 c = (SEXT_L_Q (c + h)) & M64;
-if (c & 07) {
-    WriteQ (h, ar);
+if (c & 07)
     ABORT (EXC_RSVO);
-    }
 ReadAccQ (c, cm_wacc);
+WriteQ (h, ar | 1);
 WriteL (c, (uint32) (d - c));
 WriteL (d, (uint32) (h - d));
 WriteL (d + 4, (uint32) (c - d));
@@ -65261,14 +65346,14 @@ if (ar & 0xE)
     ABORT (EXC_RSVO);
 if (ar & 01)
     return -1;
-WriteQ (h, ar | 1);
 a = (ar + h) & M64;
 ReadAccQ (a, cm_wacc);
+WriteQ (h, ar | 1);
 WriteQ (a + 8, (d - a) & M64);
 WriteQ (d, (a - d) & M64);
 WriteQ (d + 8, (h - d) & M64);
 WriteQ (h, (d - h) & M64);
-return (ar == 0) ? 0 : +1;
+return (ar == 0);
 }
 
 static t_int64 mikasa_pal_insqtiq (void)
@@ -65287,14 +65372,12 @@ if (ar & 0xE)
     ABORT (EXC_RSVO);
 if (ar & 01)
     return -1;
-WriteQ (h, ar | 1);
 c = ReadQ (h + 8);
 c = (c + h) & M64;
-if (c & 0xF) {
-    WriteQ (h, ar);
+if (c & 0xF)
     ABORT (EXC_RSVO);
-    }
 ReadAccQ (c, cm_wacc);
+WriteQ (h, ar | 1);
 WriteQ (c, (d - c) & M64);
 WriteQ (d, (h - d) & M64);
 WriteQ (d + 8, (c - d) & M64);
@@ -65317,16 +65400,14 @@ if (ar & 01)
     return -1;
 if ((ar & M32) == 0)
     return 0;
-WriteQ (h, ar | 1);
 a = (SEXT_L_Q (ar + h)) & M64;
 ReadAccQ (a, cm_wacc);
 b = ReadL (a);
 b = (SEXT_L_Q (b + a)) & M64;
-if (b & 07) {
-    WriteQ (h, ar);
+if (b & 07)
     ABORT (EXC_RSVO);
-    }
 ReadAccQ (b, cm_wacc);
+WriteQ (h, ar | 1);
 WriteL (b + 4, (uint32) (h - b));
 WriteL (h, (uint32) (b - h));
 R[1] = a;
@@ -65347,25 +65428,18 @@ if (ar & 01)
     return -1;
 if ((ar & M32) == 0)
     return 0;
-WriteQ (h, ar | 1);
 c = ar >> 32;
-if (c & 07) {
-    WriteQ (h, ar);
+if (c & 07)
     ABORT (EXC_RSVO);
-    }
-if ((ar & M32) == (c & M32)) {
-    WriteQ (h, ar);
+if ((ar & M32) == (c & M32))
     return mikasa_pal_remqhil ();
-    }
 c = (SEXT_L_Q (c + h)) & M64;
-ReadL (c + 4);
 b = ReadL (c + 4);
 b = (SEXT_L_Q (b + c)) & M64;
-if (b & 07) {
-    WriteQ (h, ar);
+if (b & 07)
     ABORT (EXC_RSVO);
-    }
 ReadAccQ (b, cm_wacc);
+WriteQ (h, ar | 1);
 WriteL (b, (uint32) (h - b));
 WriteL (h + 4, (uint32) (b - h));
 WriteL (h, (uint32) ar);
@@ -65387,16 +65461,14 @@ if (ar & 01)
     return -1;
 if (ar == 0)
     return 0;
-WriteQ (h, ar | 1);
 a = (ar + h) & M64;
 ReadAccQ (a, cm_wacc);
 b = ReadQ (a);
 b = (b + a) & M64;
-if (b & 0xF) {
-    WriteQ (h, ar);
+if (b & 0xF)
     ABORT (EXC_RSVO);
-    }
 ReadAccQ (b, cm_wacc);
+WriteQ (h, ar | 1);
 WriteQ (b + 8, (h - b) & M64);
 WriteQ (h, (b - h) & M64);
 R[1] = a;
@@ -65417,25 +65489,19 @@ if (ar & 01)
     return -1;
 if (ar == 0)
     return 0;
-WriteQ (h, ar | 1);
 c = ReadQ (h + 8);
-if (c & 0xF) {
-    WriteQ (h, ar);
+if (c & 0xF)
     ABORT (EXC_RSVO);
-    }
-if (ar == c) {
-    WriteQ (h, ar);
+if (ar == c)
     return mikasa_pal_remqhiq ();
-    }
 c = (c + h) & M64;
 ReadAccQ (c + 8, cm_wacc);
 b = ReadQ (c + 8);
 b = (b + c) & M64;
-if (b & 0xF) {
-    WriteQ (h, ar);
+if (b & 0xF)
     ABORT (EXC_RSVO);
-    }
 ReadAccQ (b, cm_wacc);
+WriteQ (h, ar | 1);
 WriteQ (b, (h - b) & M64);
 WriteQ (h + 8, (b - h) & M64);
 WriteQ (h, ar);
@@ -65620,6 +65686,7 @@ if (e == p)
 (void) mikasa_pal_read_una_l ((s + 4) & M64);
 mikasa_pal_write_una_l (p, s);
 mikasa_pal_write_una_l ((s + 4) & M64, p);
+R[1] = e;
 return ((s == p) ? 0 : +1);
 }
 
@@ -65692,6 +65759,7 @@ if (e == p)
 ReadAccQ (s + 8, cm_wacc);
 WriteQ (p, s);
 WriteQ (s + 8, p);
+R[1] = e;
 return ((s == p) ? 0 : +1);
 }
 
@@ -66061,7 +66129,7 @@ static void mikasa_pal_init_ipr_shadows (void)
 ev4_write_icsr (MIKASA_ICCSR_K_INIT);
 ev4_write_abox_ipr (14, MIKASA_ABOX_K_INIT);   /* aboxCtl */
 ev4_write_abox_ipr (18, MIKASA_BIU_K_CTL);    /* biuCtl */
-ev4_state.ipl = (ev4_state.ipl & 0x7);
+ev4_state.ipl &= (pal_type == PAL_VMS) ? MIKASA_PSV_M_IPL : 0x7;
 ev4_state.hier_cre = (ev4_state.ipl <= 6) ? 1 : 0;
 ev4_state.hirr_crr = 0;
 ev4_state.hirr_pc0 = 0;
@@ -66778,7 +66846,8 @@ dtlb_set_asn (asn);
 ast = ReadPL (mikasa_pal_pcbb + MIKASA_PCB_ASTEN_ASTSR);
 mikasa_pal_asten = ast & MIKASA_PAL_AST_MASK;
 mikasa_pal_astsr = (ast >> 4) & MIKASA_PAL_AST_MASK;
-ev5_asten = mikasa_pal_asten;
+ev4_state.aster = mikasa_pal_asten;
+ev5_asten = ev4_state.aster;
 ev5_astrr = mikasa_pal_astsr;
 fen = ReadPQ (mikasa_pal_pcbb + MIKASA_PCB_FEN);
 sysboot_align_fixup_preserved =
@@ -67227,7 +67296,8 @@ mikasa_pal_sisr = 0;
 ev5_sirr = 0;
 mikasa_pal_asten = 0;
 mikasa_pal_astsr = 0;
-ev5_asten = 0;
+ev4_state.aster = 0;
+ev5_asten = ev4_state.aster;
 ev5_astrr = 0;
 dmapen = 1;
 mikasa_pal_init_paltemp_regs ();
@@ -67268,6 +67338,7 @@ static uint32 frame_trace_count = 0;
 t_uint64 pa = (mikasa_pal_scbb + vec) & ~((t_uint64) 0xF);
 t_uint64 sav_ps = mikasa_pal_read_ps ();
 t_uint64 old_sp = SP;
+t_uint64 frame_sp;
 uint32 oldmode = mikasa_pal_current_mode ();
 uint32 wacc;
 uint32 exc;
@@ -67295,24 +67366,25 @@ if (newmode > MODE_U)
     ABORT (EXC_RSVO);
 newmode = mikasa_pal_stack_mode (newmode);
 mikasa_pal_store_stack (oldmode, old_sp);
-SP = mikasa_pal_stkp[newmode];
-sav_ps |= (SP & MIKASA_PSV_M_SPA) << MIKASA_PSV_V_SPA;
-SP = (SP & ~((t_uint64) MIKASA_PSV_M_SPA)) - MIKASA_PAL_STACK_FRAME;
-SP = SP & M64;
+frame_sp = mikasa_pal_stkp[newmode];
+sav_ps |= (frame_sp & MIKASA_PSV_M_SPA) << MIKASA_PSV_V_SPA;
+frame_sp = ((frame_sp & ~((t_uint64) MIKASA_PSV_M_SPA)) - MIKASA_PAL_STACK_FRAME) & M64;
 wacc = ACC_W (newmode);
-exc = mikasa_pal_test_va (SP, wacc, &chkpa);
+exc = mikasa_pal_test_va (frame_sp, wacc, &chkpa);
 if ((exc != 0) || !mikasa_pal_valid_phys (chkpa, sizeof (t_uint64))) {
     if (newmode == MODE_K)
         return mikasa_pal_mchk_ksp_not_valid ();
-    ABORT1 (SP, (exc ? exc : EXC_ACV) + EXC_W);
+    ABORT1 (frame_sp, (exc ? exc : EXC_ACV) + EXC_W);
     }
-exc = mikasa_pal_test_va (SP + MIKASA_PAL_STACK_FRAME - 8, wacc, &chkpa);
+exc = mikasa_pal_test_va (frame_sp + MIKASA_PAL_STACK_FRAME - 8, wacc, &chkpa);
 if ((exc != 0) || !mikasa_pal_valid_phys (chkpa, sizeof (t_uint64))) {
     if (newmode == MODE_K)
         return mikasa_pal_mchk_ksp_not_valid ();
-    ABORT1 (SP + MIKASA_PAL_STACK_FRAME - 8,
+    ABORT1 (frame_sp + MIKASA_PAL_STACK_FRAME - 8,
         (exc ? exc : EXC_ACV) + EXC_W);
     }
+/* A destination stack fault must be delivered on behalf of the caller. */
+SP = frame_sp;
 tlb_set_cm (newmode);
 WriteQ (SP + MIKASA_VMS_FRM_Q_R2, R[2]);
 WriteQ (SP + MIKASA_VMS_FRM_Q_R3, R[3]);
@@ -67389,6 +67461,7 @@ static t_stat mikasa_pal_ent_dispatch_frame_pc (t_uint64 entry, uint32 newmode,
 static uint32 frame_trace_count = 0;
 t_uint64 sav_ps = mikasa_pal_read_ps ();
 t_uint64 old_sp = SP;
+t_uint64 frame_sp;
 uint32 oldmode = mikasa_pal_current_mode ();
 uint32 exc;
 t_uint64 chkpa;
@@ -67417,24 +67490,25 @@ if (newmode > MODE_U)
     ABORT (EXC_RSVO);
 newmode = mikasa_pal_stack_mode (newmode);
 mikasa_pal_store_stack (oldmode, old_sp);
-SP = mikasa_pal_stkp[newmode];
-sav_ps |= (SP & MIKASA_PSV_M_SPA) << MIKASA_PSV_V_SPA;
-SP = (SP & ~((t_uint64) MIKASA_PSV_M_SPA)) - MIKASA_PAL_STACK_FRAME;
-SP = SP & M64;
-exc = mikasa_pal_test_va (SP, ACC_W (newmode), &chkpa);
+frame_sp = mikasa_pal_stkp[newmode];
+sav_ps |= (frame_sp & MIKASA_PSV_M_SPA) << MIKASA_PSV_V_SPA;
+frame_sp = ((frame_sp & ~((t_uint64) MIKASA_PSV_M_SPA)) - MIKASA_PAL_STACK_FRAME) & M64;
+exc = mikasa_pal_test_va (frame_sp, ACC_W (newmode), &chkpa);
 if ((exc != 0) || !mikasa_pal_valid_phys (chkpa, sizeof (t_uint64))) {
     if (newmode == MODE_K)
         return mikasa_pal_mchk_ksp_not_valid ();
-    ABORT1 (SP, (exc ? exc : EXC_ACV) + EXC_W);
+    ABORT1 (frame_sp, (exc ? exc : EXC_ACV) + EXC_W);
     }
-exc = mikasa_pal_test_va (SP + MIKASA_PAL_STACK_FRAME - 8,
+exc = mikasa_pal_test_va (frame_sp + MIKASA_PAL_STACK_FRAME - 8,
     ACC_W (newmode), &chkpa);
 if ((exc != 0) || !mikasa_pal_valid_phys (chkpa, sizeof (t_uint64))) {
     if (newmode == MODE_K)
         return mikasa_pal_mchk_ksp_not_valid ();
-    ABORT1 (SP + MIKASA_PAL_STACK_FRAME - 8,
+    ABORT1 (frame_sp + MIKASA_PAL_STACK_FRAME - 8,
         (exc ? exc : EXC_ACV) + EXC_W);
     }
+/* A destination stack fault must be delivered on behalf of the caller. */
+SP = frame_sp;
 tlb_set_cm (newmode);
 WriteQ (SP + MIKASA_VMS_FRM_Q_R2, R[2]);
 WriteQ (SP + MIKASA_VMS_FRM_Q_R3, R[3]);
@@ -68146,16 +68220,18 @@ mikasa_pal_thread = 0;
 mikasa_pal_esp = 0;
 mikasa_pal_ssp = 0;
 mikasa_pal_usp = 0;
-mikasa_pal_set_mode (MODE_K, 0);
+/* OpenVMS bootstrap PS is 0x1F00 (Alpha ARM II-A, processor status). */
+mikasa_pal_ps = 0;
+mikasa_pal_set_mode (MODE_K, MIKASA_PSV_M_IPL);
 mikasa_pal_sisr = 0;
 ev5_sirr = 0;
 mikasa_pal_asten = 0;
 mikasa_pal_astsr = 0;
-ev5_asten = 0;
+ev4_state.aster = 0;
+ev5_asten = ev4_state.aster;
 ev5_astrr = 0;
 mikasa_pal_mces = 8;
 mikasa_pal_sync_abox_crd ();
-mikasa_pal_ps = 0;
 /*
  * The SRM CSERVE START path enters the same early VMS PAL environment as the
  * explicit SWPPAL path below.  SYSBOOT performs unaligned data probes before
@@ -69482,7 +69558,8 @@ switch (fnc) {
         R[0] = mikasa_pal_asten & MPAL_AST_MASK;
         mikasa_pal_asten = ((mikasa_pal_asten & arg32) | (arg32 >> 4)) &
             MPAL_AST_MASK;
-        ev5_asten = mikasa_pal_asten;
+        ev4_state.aster = mikasa_pal_asten;
+        ev5_asten = ev4_state.aster;
         break;
 
     case MPAL_MT_ASTSR:
@@ -69845,13 +69922,13 @@ switch (fnc) {
         break;
 
     case MPAL_MT_SIRR:
-        mikasa_pal_sisr = (mikasa_pal_sisr | (1u << (arg32 & 0xF))) &
+        mikasa_pal_sisr = (ev4_state.sirr | (1u << (arg32 & 0xF))) &
             MPAL_SISR_MASK;
-        ev5_sirr = mikasa_pal_sisr & MPAL_SISR_MASK;
+        ev4_state.sirr = ev5_sirr = mikasa_pal_sisr;
         break;
 
     case MPAL_MF_SISR:
-        mikasa_pal_sisr = ev5_sirr & MPAL_SISR_MASK;
+        mikasa_pal_sisr = ev4_state.sirr & MPAL_SISR_MASK;
         R[0] = mikasa_pal_sisr;
         break;
 
@@ -70417,7 +70494,8 @@ switch (fnc) {
         R[0] = (mikasa_pal_asten & mask) ? 1 : 0;
         mikasa_pal_asten = (mikasa_pal_asten & ~mask) |
             ((arg32 & 1) ? mask : 0);
-        ev5_asten = mikasa_pal_asten & MPAL_AST_MASK;
+        ev4_state.aster = mikasa_pal_asten & MPAL_AST_MASK;
+        ev5_asten = ev4_state.aster;
         }
         break;
 
@@ -70725,7 +70803,8 @@ ev4_state.ps_sw = mikasa_pal_ps & 0x7;
     ev5_sirr = 0;
     mikasa_pal_asten = 0;
     mikasa_pal_astsr = 0;
-    ev5_asten = 0;
+    ev4_state.aster = 0;
+    ev5_asten = ev4_state.aster;
     ev5_astrr = 0;
     mikasa_pal_mces = MIKASA_MCES_DPC;
     mikasa_pal_ps = 0;
@@ -70886,6 +70965,8 @@ mikasa_pit_reset ();
 mikasa_kbc_reset ();
 mikasa_rtc_index = 0;
 mikasa_rtc_periodic_accum = 0;
+mikasa_poll_accum = 0;
+mikasa_clock_service_hz = MIKASA_CLOCK_HZ;
 mikasa_rtc_last_update = 0;
 mikasa_rtc_last_alarm = 0;
 if (!mikasa_nvram_loaded)

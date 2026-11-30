@@ -147,11 +147,12 @@ uint32 byte;
 if (!ADDR_IS_MEM (load_pa + (((t_uint64) blocks) * DKA_BLOCK_SIZE) - 1))
     return SCPE_NXM;
 
-if (sim_fseeko (uptr->fileref, ((t_offset) lbn) * DKA_BLOCK_SIZE, SEEK_SET))
+if (lbn > M32 || blocks - 1 > M32 - lbn)
     return SCPE_IOERR;
 
 for (block = 0; block < blocks; block++) {
-    if (sim_fread (buf, 1, sizeof (buf), uptr->fileref) != sizeof (buf))
+    t_seccnt read;
+    if (sim_disk_rdsect (uptr, (t_lba) lbn + block, buf, &read, 1) != SCPE_OK || read != 1)
         return SCPE_IOERR;
     for (byte = 0; byte < sizeof (buf); byte++)
         WritePB (load_pa + (((t_uint64) block) * DKA_BLOCK_SIZE) + byte,
@@ -197,7 +198,7 @@ r = sim_disk_attach_ex (uptr, cptr, DKA_BLOCK_SIZE, sizeof (uint16),
     FALSE, SCSI_DBG_DSK, NULL, 0, 0, NULL);
 if (r != SCPE_OK)
     return r;
-uptr->capac = sim_fsize_ex (uptr->fileref) / DKA_BLOCK_SIZE;
+uptr->capac = sim_disk_size (uptr) / DKA_BLOCK_SIZE;
 return SCPE_OK;
 }
 
@@ -216,6 +217,7 @@ t_uint64 boot_lbn;
 t_uint64 image_bytes;
 t_stat r;
 const char *boot_name;
+t_seccnt read;
 
 if (unitno != 0)
     return SCPE_ARG;
@@ -224,9 +226,7 @@ unitno = dka_get_unit_index (uptr);
 if ((uptr->flags & UNIT_ATT) == 0)
     return SCPE_UNATT;
 
-if (sim_fseeko (uptr->fileref, 0, SEEK_SET))
-    return SCPE_IOERR;
-if (sim_fread (block0, 1, sizeof (block0), uptr->fileref) != sizeof (block0))
+if (sim_disk_rdsect (uptr, 0, block0, &read, 1) != SCPE_OK || read != 1)
     return SCPE_IOERR;
 
 boot_blocks = dka_get_le64 (block0, DKA_BOOT_COUNT_OFF);

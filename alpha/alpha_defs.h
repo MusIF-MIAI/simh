@@ -388,6 +388,8 @@ typedef struct {                                        /* device info block */
 #define IPL_HMAX        0x19                            /* highest hwre level */
 #define IPL_HMIN        0x14                            /* lowest hwre level */
 #define IPL_HLVL        (IPL_HMAX - IPL_HMIN + 1)       /* # hardware levels */
+#define MIKASA_RTC_HWRE_LEVEL 4
+#define MIKASA_VMS_CLOCK_IPL 22
 #define IPL_SMAX        0x0F                            /* highest swre level */
 
 /* Macros */

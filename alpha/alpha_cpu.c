@@ -1233,7 +1233,7 @@ while (reason == 0) {
 
         case 0x57:                                      /* INSWH */
             sc = (64 - (((uint32) rbv) << 3)) & 0x3F;
-            res = (R[ra] & M16) >> sc;
+            res = sc ? (R[ra] & M16) >> sc : 0;
             break;
 
         case 0x5A:                                      /* EXTWH */
@@ -1248,7 +1248,7 @@ while (reason == 0) {
 
         case 0x67:                                      /* INSLH */
             sc = (64 - (((uint32) rbv) << 3)) & 0x3F;
-            res = (R[ra] & M32) >> sc;
+            res = sc ? (R[ra] & M32) >> sc : 0;
             break;
 
         case 0x6A:                                      /* EXTLH */
@@ -1263,7 +1263,7 @@ while (reason == 0) {
 
         case 0x77:                                      /* INSQH */
             sc = (64 - (((uint32) rbv) << 3)) & 0x3F;
-            res = R[ra] >> sc;
+            res = sc ? R[ra] >> sc : 0;
             break;
 
         case 0x7A:                                      /* EXTQH */

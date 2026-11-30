@@ -445,6 +445,10 @@ if (flag && (ev5_isr & ISR_HALT)) {
 for (i = IPL_HMAX; i >= IPL_HMIN; i--) {
     if (i <= lvl)
         goto done;
+    if ((i == IPL_HMIN + MIKASA_RTC_HWRE_LEVEL) &&
+        pal_type == PAL_VMS && mikasa_pal_uses_simh_ipl () &&
+        lvl >= MIKASA_VMS_CLOCK_IPL)
+        continue;
     if (((ev4_state.hier >> (i - IPL_HMIN)) & 1) &&
         int_req[i - IPL_HMIN]) {
         req = i;

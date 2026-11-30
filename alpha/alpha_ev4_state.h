@@ -3,6 +3,8 @@
 
 #include "alpha_defs.h"
 
+#define EV4_ABOX_DTB_RR (1u << 9)
+
 typedef struct {
     uint32 ps_sw;
     uint32 hier;

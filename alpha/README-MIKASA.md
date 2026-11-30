@@ -21,14 +21,141 @@ In the reference boot, SYSBOOT allocates NPAGEVIR, loads SYS$PUBLIC_VECTORS
 and SYS$BASE_IMAGE, and initializes the primary CPU database and kernel stack.
 SYSBOOT scans the remapped directory cache, loads SYS$CNBTDRIVER.EXE and
 transfers control to EXEC_INIT. OpenVMS V6.2 builds its PFN database,
-deletes the bootstrap VA space and initializes the boot driver. The guest retains its relocated SWRPB and loads EXCEPTION.EXE and subsequent
-executive images. During IOCONFIG it reports missing EISA configuration.
-The simulator then stops on a zero PAL dispatch entry at IPL 3, with
-PC FFFFFFFF80039470 after MTPR_IPL. Set MIKASA_TRACE_PAL_STOP=1 to capture
-the dispatch state.
+deletes the bootstrap VA space and initializes the boot driver. The guest
+retains its relocated SWRPB and loads EXCEPTION.EXE and subsequent executive
+images. On the four FERMI disks, SRM supplies the EISA slot header at physical
+address 0x349D0. The reference path preserves its HWRPB pointer and advertises
+the header page as console-owned so OpenVMS can read it during IOCONFIG.
 
-Run `BIN/alpha alpha/tests/signed-compare.ini` to check the CPU comparisons
-used to traverse directories in system space. For the previous assisted
+SRM START enters APB with the OpenVMS bootstrap PS of 0x1F00. The guest
+initializes its serial interrupt callbacks before IRQ4 is delivered. INITIODB
+loads SYS$TTDRIVER, SYS$PKEDRIVER and SYS$DKDRIVER, disconnects the primary
+boot driver, and returns to EXEC_INIT. The scheduler starts SWAPPER. After
+`%SWAPPER-I-SYSDISK`, the guest waits for the volume-valid bit in DKA0's
+unit control block at FFFFFFFF8105B280. Both read-only captures and writable
+overlays reached this loop with status 08000110 (online and busy).
+On FERMI V6.2, DKDRIVER submits request FFFFFFFF8105C480 at FFFFFFFF8017A4F8
+and returns with R0=1. At the disk wait, the queue headed at FFFFFFFF81824820
+still contains one entry, the DKA0 UCB. Its forward and backward links point
+to the head, and UCB+0x18 holds the request pointer. A watchpoint on the head (physical
+0x4A4820 in this capture) shows the guest consuming it at FFFFFFFF800204A4
+and reinserting it through INSQUEL/D at FFFFFFFF8001EEA0 during the wait. The PKEDRIVER call at FFFFFFFF8016EB2C
+passes a different request (FFFFFFFF8105C2C0). On the DKA0 retry path,
+PKEDRIVER tests bit 0 of the longword at FFFFFFFF8105BE60. When clear,
+the branch at FFFFFFFF8016AB2C leads to a return status of 0x84.
+FERMI programs RTC registers A/B to 0x26/0x46. The periodic service runs
+at 1024 Hz with this setting, while the UART poll and PIT stay at 100 Hz.
+During a longer boot, the PKEDRIVER call at FFFFFFFF8017241C returns with
+R0=1. At FFFFFFFF8017246C the driver writes 0x101 to its controller flags.
+With the live SCRIPTS descriptor base, a FERMI boot transfers the 36-byte
+INQUIRY response in two segments (16 bytes to 0x01020B10 and 20 bytes to
+0x01020B20). The former DATA IN interrupt fallback returned DSPS=9. PKEDRIVER rejected
+this at FFFFFFFF80175C9C with bugcheck 0x19C (INCONSTATE). Resuming SCRIPTS
+after the last DMA segment delivers the script's INT operand (0x10 in
+the FERMI trace). After READ CAPACITY, the driver issues MODE SENSE.
+A short reply switches the bus from DATA IN to STATUS. Masked CMP must
+leave ISTAT.SIP clear so the enabled phase-mismatch interrupt is delivered.
+For MODE SENSE(10) page 1 the target returns 28 bytes, even though FERMI
+requests 1024. Stop at the second DATA MOVE so the mismatch reports DSP
+0x0100054C, DSA 0x01018D08, and 228 bytes remaining in that MOVE.
+The FERMI driver then resumes SCRIPTS and requests the changeable mode page
+(1A 00 41 00 FF 00).
+With the former fixed recovery byte (0x80), FERMI inspects bits 7, 5, 2,
+and 1 of page 01h and returns status 0x8C on its initialization path.
+Mikasa now uses the existing SIMH disk recovery page (0x26). FERMI
+reads format and geometry pages and issues two 8192-byte READ(10)
+commands. Read-only and writable boots reach SWAPPER-I-POOL and
+SWAPPER-I-INIT. During SWAPPER-I-INIT the return address at FFFFFFFF83F95F48 is
+backed by physical 0x55F48. An interrupt-time PAL refill formerly mapped
+the stack to 0x14E17F48 via an assisted-bootstrap image alias. On a
+reference boot the guest page tables govern this address. The restored R26
+is FFFFFFFF840A1580. Keep the same alias restriction on instruction
+refills: the first paged call at FFFFFFFF8009C764 targets FFFFFFFF83F98960.
+FERMI reaches SWAPPER-I-CREPRC and SWAPPER-I-MAINLOOP on both read-only
+disks and disposable writable copies. SWPCTX selects PCBB 0x988080 and a
+READ(10) returns the SYSINIT.EXE;1 file header from DKA0 LBN 0x3FF2E9.
+The PAL AST enable mask must be visible to the EV4 interrupt evaluator:
+otherwise the kernel AST remains pending and the guest waits on a zero
+completion word at 0x7FF91938. With delivery enabled, the guest reads the
+first image blocks at LBNs 0x459939 and 0x45993A. At PC FFFFFFFF84044674 the loader executes
+`LDL R2,40(R23)` in executive mode with R23 = 0x80000. At PTBR
+0x996000 the level-two entry is 0x100. A kernel-only identity refill
+used to turn this missing translation into an immediate access violation.
+The loader had also stored a section PTE at VA FFFFFFFF818C0200
+through the assisted bootstrap's fixed nonpaged-pool mapping. With physical
+address 0x12EC0200 used for that store, OpenVMS later saw an empty leaf
+table and SYSINIT exited with PROCGONE. In a reference boot the guest
+now pages in the table on demand. The data TLB entry for the store is
+0x4E240101319 in the FERMI trace, and the load at FFFFFFFF84044674
+completes with R2 = 4. The SRM serial PUTS callback raises the UART transmit-empty interrupt
+and returns the number of bytes sent. GETC consumes the same UART receive
+buffer as the serial device. SYSINIT now prints its progress and asks for
+the date and time. On disposable writable disks it accepts input in
+`DD-MMM-YYYY HH:MM` format and initializes the page and swap files.
+XQP initialization previously stopped with bugcheck 0x5B4 after PROBER
+at FFFFFFFF800A4100 rejected VA 0x7EF6E000. Its leaf PTE is 0x1100,
+which grants kernel read and write access to a nonresident page.
+PROBER and PROBEW now test the leaf access bits independently of validity.
+During the system disk mount, XQP uses INSQTIL at FFFFFFFF84007840.
+The OpenVMS interlocked insert returns 1 for the first entry, 0 for a
+subsequent entry and -1 for a busy secondary interlock. Returning 0 on
+the first insert left SYSINIT waiting for the queued request. On writable
+overlays, FERMI now mounts DKA0, defines SYS$TOPSYS, starts the STARTUP
+process and prints `%SYSINIT-I-FINISH`. Run
+`BIN/alpha alpha/tests/mikasa-queue-insert.ini` to check these results
+for head and tail insertion with both link widths and the resident forms.
+The test also retries a faulting insert after its successor becomes
+accessible. A fault must leave the original queue unlocked.
+
+During STARTUP, INSQUEL/D at FFFFFFFF800248D8 spans multiple pages.
+Previously, each retry evicted one of the translations for 7FF72540
+and 7FF74064. The Mikasa data TLB now advances its replacement pointer
+on a lookup only when the selected entry needs protection, and leaves it
+alone on hits in round-robin mode.
+
+A mode change must also validate its destination stack before replacing
+R30. An earlier trace shows a user-mode load at FFFFFFFF80000120 with
+R30 still pointing at the executive stack (7FF95FC0).
+`BIN/alpha alpha/tests/mikasa-chme-stack.ini` checks the fault path,
+then takes CHME on a valid executive stack and returns through REI.
+On four fresh writable overlays FERMI mounted the system disk and the
+FERMI_USR, FERMI_USR1 and SPOOL volumes. OpenVMS completed site startup
+and enabled 64 interactive logins. After the SYSTEM startup job ended,
+Return on OPA0 produced the university banner and an interactive
+`Username:` prompt. Authentication and long-running operation remain
+untested.
+
+To test Ethernet on loopback, bind a UDP peer on 127.0.0.1 and run
+`attach tulip udp:40000:127.0.0.1:40001` before boot, substituting
+the peer's port for 40001 and a free simulator port for 40000.
+`show tulip` confirms the attachment. In the FERMI boot SRM detected
+the 21040 in PCI slot 11. With or without the UDP attachment, DECnet
+reported DEVOFFLINE for EWA-0 and MultiNet failed to read the se0 MAC.
+Through MultiNet initialization the UDP peer saw only SIMH's initial
+reflection probe. Breakpoints on the emulated CSR byte-read and
+longword-write handlers recorded no calls during network startup.
+
+The VMS PAL path delivers RTC interrupts at SCB vector 0x600 and IPL 22.
+Software interrupts at vectors 0x580 and 0x570 also reach the guest.
+The absolute queue removal PAL calls return the removed entry in R1.
+Use `MIKASA_TRACE_PAL_FRAME=1` to inspect interrupt vectors and saved PCs.
+
+Run `BIN/alpha alpha/tests/ncr-relative-wait.ini` to test the NCR without
+a disk image. It starts SCRIPTS through the PCI memory BAR, wakes a relative
+WAIT RESELECT with SIGP, checks the read-to-clear CTEST2 latch from SCRIPTS,
+and acknowledges the resulting interrupt through DSTAT. It also checks
+that RETURN uses the target in TEMP after SCRIPTS rewrites it.
+`BIN/alpha alpha/tests/ncr-select-dsa.ini` changes the descriptor table base
+from SCRIPTS before SELECT FROM and checks the selection timeout for an
+unattached target. `alpha/tests/ncr-inquiry-dma.ini` checks a 36-byte
+INQUIRY split across two DMA buffers and the subsequent INT operand in DSPS.
+It checks that masked Function Complete sets SIST0.CMP without asserting
+ISTAT.SIP, and starts a second command after WAIT DISCONNECT. A missing
+DATA IN MOVE must leave unrelated DMA buffers intact.
+
+Run `BIN/alpha alpha/tests/signed-compare.ini` for CPU comparisons and
+`BIN/alpha alpha/tests/high-insert.ini` for aligned and unaligned byte
+insertion across quadword boundaries. For the previous assisted
 configuration, enter `DO alpha/mikasa-fermi-debug.ini historical`
 at the simulator prompt. Capture console output and CPU history separately.
 
