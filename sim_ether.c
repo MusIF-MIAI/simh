@@ -730,20 +730,43 @@ void ethq_remove(ETH_QUE* que)
 
 void ethq_insert_data(ETH_QUE* que, int32 type, const uint8 *data, int used, size_t len, size_t crc_len, const uint8 *crc_data, int32 status)
 {
-  struct eth_item* item;
+  size_t size = MAX (len, crc_len);
+  int tail = que->count ? que->tail + 1 : 0;
+  struct eth_item *item;
+  uint8 *dest;
 
-  /* if queue empty, set pointers to beginning */
-  if (!que->count) {
+  if (tail == que->max)
+    tail = 0;
+  item = &que->item[tail];
+  dest = item->packet.msg;
+
+  if (size > sizeof (item->packet.msg)) {
+    dest = (uint8 *)realloc (item->packet.oversize, size);
+    if (dest == NULL) {
+      ++que->loss;
+      return;
+      }
+    item->packet.oversize = dest;
+    }
+
+  /* A separately supplied CRC is not part of the input frame buffer. */
+  if (crc_data && crc_len > len) {
+    memcpy (dest, data, len);
+    memcpy (dest + len, crc_data, crc_len - len);
+    }
+  else
+    memcpy (dest, data, size);
+
+  if (dest == item->packet.msg && item->packet.oversize) {
+    free (item->packet.oversize);
+    item->packet.oversize = NULL;
+    }
+
+  if (!que->count)
     que->head = 0;
-    que->tail = -1;
-  }
-
-  /* find new tail of the circular queue */
-  if (++que->tail == que->max)
-    que->tail = 0;
+  que->tail = tail;
   if (++que->count > que->max) {
     que->count = que->max;
-    /* lose oldest packet */
     if (++que->head == que->max)
       que->head = 0;
     que->loss++;
@@ -751,23 +774,10 @@ void ethq_insert_data(ETH_QUE* que, int32 type, const uint8 *data, int used, siz
   if (que->count > que->high)
     que->high = que->count;
 
-  /* set information in (new) tail item */
-  item = &que->item[que->tail];
   item->type = type;
   item->packet.len = len;
   item->packet.used = used;
   item->packet.crc_len = crc_len;
-  if (MAX (len, crc_len) <= sizeof (item->packet.msg)) {
-    memcpy(item->packet.msg, data, ((len > crc_len) ? len : crc_len));
-    if (crc_data && (crc_len > len))
-      memcpy(&item->packet.msg[len], crc_data, ETH_CRC_SIZE);
-    }
-  else {
-    item->packet.oversize = (uint8 *)realloc (item->packet.oversize, ((len > crc_len) ? len : crc_len));
-    memcpy(item->packet.oversize, data, ((len > crc_len) ? len : crc_len));
-    if (crc_data && (crc_len > len))
-      memcpy(&item->packet.oversize[len], crc_data, ETH_CRC_SIZE);
-    }
   item->packet.status = status;
 }
 
