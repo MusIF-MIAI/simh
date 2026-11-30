@@ -136,6 +136,59 @@ extern void mikasa_trace_low_pc_cpu_jump (t_uint64 inst_pc, uint32 ir,
 #define HIST_MIN        64
 #define HIST_MAX        (1 << 18)
 
+enum {
+    ALPHA_CPU_500AU,
+    ALPHA_CPU_MIKASA_4_266,
+    ALPHA_CPU_MIKASA_4_200,
+    ALPHA_CPU_MIKASA_4_233
+    };
+
+static const ALPHA_CPU_PROFILE cpu_profiles[] = {
+    [ALPHA_CPU_500AU] = {
+        .name = "AlphaStation 500au",
+        .architecture = "EV5/21164 profile",
+        .platform = ALPHA_PLATFORM_500AU,
+        .implementation = IMPLV_EV5,
+        .architecture_mask = AMASK_BWX | AMASK_PRC,
+        .frequency_hz = 500000000
+        },
+    [ALPHA_CPU_MIKASA_4_200] = {
+        .name = "AlphaServer 1000 4/200",
+        .architecture = "EV4/21064 profile",
+        .platform = ALPHA_PLATFORM_MIKASA,
+        .implementation = IMPLV_EV4,
+        .frequency_hz = 200000000,
+        .hwrpb_cpu_type = 0x100000002ULL,
+        .hwrpb_cpu_variant = 7,
+        .srm_cpu_version = 3,
+        .dc_stat_chip_id = 7
+        },
+    [ALPHA_CPU_MIKASA_4_233] = {
+        .name = "AlphaServer 1000 4/233",
+        .architecture = "EV45/21064A profile",
+        .platform = ALPHA_PLATFORM_MIKASA,
+        .implementation = IMPLV_EV4,
+        .frequency_hz = 233333333,
+        .hwrpb_cpu_type = 0x200000006ULL,
+        .hwrpb_cpu_variant = 7,
+        .srm_cpu_version = 2,
+        .dc_stat_chip_id = 3
+        },
+    [ALPHA_CPU_MIKASA_4_266] = {
+        .name = "AlphaServer 1000 4/266",
+        .architecture = "EV45/21064A profile",
+        .platform = ALPHA_PLATFORM_MIKASA,
+        .implementation = IMPLV_EV4,
+        .frequency_hz = 266666666,
+        .hwrpb_cpu_type = 0x200000006ULL,
+        .hwrpb_cpu_variant = 7,
+        .srm_cpu_version = 2,
+        .dc_stat_chip_id = 3
+        }
+    };
+
+static uint32 cpu_module = ALPHA_CPU_500AU;
+
 typedef struct {
     t_uint64            pc;
     uint32              ir;
@@ -170,7 +223,7 @@ uint32 pcc_h = 0;                                       /* rpcc low */
 uint32 pcc_enb = 0;
 uint32 arch_mask = AMASK_BWX | AMASK_PRC;               /* arch mask */
 uint32 impl_ver = IMPLV_EV5;                            /* impl version */
-uint32 cpu_model = ALPHA_MODEL_500AU;                   /* system model */
+uint32 cpu_model = ALPHA_PLATFORM_500AU;                /* system platform */
 uint32 lock_flag = 0;                                   /* load lock flag */
 uint32 vax_flag = 0;                                    /* vax intr flag */
 uint32 intr_summ = 0;                                   /* interrupt summary */
@@ -336,7 +389,8 @@ REG cpu_reg[] = {
     { FLDATA (PALMODE, pal_mode, 0) },
     { HRDATA (PALTYPE, pal_type, 2), REG_HRO },
     { FLDATA (DMAPEN, dmapen, 0) },
-    { DRDATA (MODEL, cpu_model, 8), REG_HRO },
+    { DRDATA (MODEL, cpu_model, 8), REG_HRO|REG_DEPOSIT },
+    { DRDATA (MODULE, cpu_module, 2), REG_HRO },
     { HRDATA (AMASK, arch_mask, 13), REG_RO },
     { HRDATA (IMPLV, impl_ver, 2), REG_RO },
     { BRDATA (PCQ, pcq, 16, 32, PCQ_SIZE), REG_RO+REG_CIRC },
@@ -346,11 +400,15 @@ REG cpu_reg[] = {
     };
 
 MTAB cpu_mod[] = {
-    { MTAB_XTD|MTAB_VDV, ALPHA_MODEL_500AU, NULL, "500AU",
+    { MTAB_XTD|MTAB_VDV, ALPHA_CPU_500AU, NULL, "500AU",
       &cpu_set_model, NULL, NULL, "Set CPU model to AlphaStation 500au" },
-    { MTAB_XTD|MTAB_VDV, ALPHA_MODEL_MIKASA_4_266, NULL, "MIKASA",
+    { MTAB_XTD|MTAB_VDV, ALPHA_CPU_MIKASA_4_266, NULL, "MIKASA",
       &cpu_set_model, NULL, NULL, "Set CPU model to AlphaServer 1000 4/266 Mikasa" },
-    { MTAB_XTD|MTAB_VDV, ALPHA_MODEL_MIKASA_4_266, NULL, "MIKASA-4/266",
+    { MTAB_XTD|MTAB_VDV, ALPHA_CPU_MIKASA_4_200, NULL, "MIKASA-4/200",
+      &cpu_set_model, NULL, NULL, "Set CPU model to AlphaServer 1000 4/200 Mikasa" },
+    { MTAB_XTD|MTAB_VDV, ALPHA_CPU_MIKASA_4_233, NULL, "MIKASA-4/233",
+      &cpu_set_model, NULL, NULL, "Set CPU model to AlphaServer 1000 4/233 Mikasa" },
+    { MTAB_XTD|MTAB_VDV, ALPHA_CPU_MIKASA_4_266, NULL, "MIKASA-4/266",
       &cpu_set_model, NULL, NULL, "Set CPU model to AlphaServer 1000 4/266 Mikasa" },
     { UNIT_MSIZE, (1u << 25), NULL, "32M", &cpu_set_size },
     { UNIT_MSIZE, (1u << 26), NULL, "64M", &cpu_set_size },
@@ -440,20 +498,20 @@ while (reason == 0) {
 
     sim_interval = sim_interval - 1;                    /* count instr */
     if (pcc_enb) {
-        if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) && mikasa_scc_scale)
+        if ((cpu_model == ALPHA_PLATFORM_MIKASA) && mikasa_scc_scale)
             pcc_l = pcc_l + mikasa_scc_scale;
         else
             pcc_l = pcc_l + 1;
         }
     inst_pc = PC & M64;
-    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+    if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
         mikasa_sysboot_pre_instruction_enabled) {
         mikasa_sysboot_pre_instruction (inst_pc);
         if (mikasa_sysboot_consume_pre_instruction_skip ())
             continue;
         }
     ir = ReadI (PC);                                    /* get instruction */
-    if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
+    if (cpu_model == ALPHA_PLATFORM_MIKASA) {
         static uint32 mikasa_execinit_postinit_cpu_trace = 0;
         static int mikasa_execinit_postinit_cpu_trace_enabled = -1;
 
@@ -487,7 +545,7 @@ while (reason == 0) {
             mikasa_execinit_postinit_cpu_trace++;
             }
         }
-    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+    if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
         (((inst_pc >= 0xFFFFFFFF874C2B00ULL) &&
           (inst_pc < 0xFFFFFFFF874C3600ULL)) ||
          ((inst_pc >= 0xFFFFFFFF874C5A70ULL) &&
@@ -529,7 +587,7 @@ while (reason == 0) {
     ra = I_GETRA (ir);                                  /* get ra */
     rb = I_GETRB (ir);                                  /* get rb */
 
-    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+    if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
         (inst_pc >= 0x1B940) && (inst_pc <= 0x1B954))
         sim_debug (MIKASA_DBG_TRACE, &mikasa_dev,
             "MIKASA CPU pre pc=%llX ir=%08X op=%02X ra=%u rb=%u "
@@ -756,7 +814,7 @@ while (reason == 0) {
 
     case OP_JMP:                                        /* JMP */
         PCQ_ENTRY;
-        if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
             (getenv ("MIKASA_TRACE_JMP_POST") != NULL) &&
             (((PC >= 0xFFFFFFFF874C5D20ULL) &&
               (PC < 0xFFFFFFFF874C5D40ULL)) ||
@@ -778,9 +836,9 @@ while (reason == 0) {
         rbv = R[rb];                                    /* in case Ra = Rb */
         if (ra != 31) R[ra] = PC & ~((t_uint64) 3);     /* save PC */
         PC = (rbv & ~((t_uint64) 3)) | (PC & 3);        /* jump */
-        if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
+        if (cpu_model == ALPHA_PLATFORM_MIKASA)
             mikasa_trace_low_pc_cpu_jump (inst_pc, ir, ra, rb, rbv, PC);
-        if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+        if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
             (getenv ("MIKASA_TRACE_JMP_POST") != NULL) &&
             (((PC >= 0xFFFFFFFF874C5D20ULL) &&
               (PC < 0xFFFFFFFF874C5D40ULL)) ||
@@ -1720,7 +1778,7 @@ while (reason == 0) {
         trap_mask = 0;
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
         }
-    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+    if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
         (inst_pc >= 0x1B940) && (inst_pc <= 0x1B954))
         sim_debug (MIKASA_DBG_TRACE, &mikasa_dev,
             "MIKASA CPU post pc=%llX next=%llX reason=%d r26=%llX "
@@ -1810,10 +1868,19 @@ trap_mask = trap_mask | ((t_uint64) 1u << rc);
 return;
 }
 
+static void cpu_restore_model (REG *rptr, uint32 idx, t_value prev, t_value val)
+{
+/* Older snapshots save only MODEL. New snapshots restore MODULE after it. */
+if (rptr->loc == &cpu_model)
+    cpu_module = (val == ALPHA_PLATFORM_MIKASA)
+        ? ALPHA_CPU_MIKASA_4_266 : ALPHA_CPU_500AU;
+}
+
 /* Reset */
 
 t_stat cpu_reset (DEVICE *dptr)
 {
+sim_vm_reg_update = &cpu_restore_model;
 R[31] = 0;
 FR[31] = 0;
 pal_mode = 1;
@@ -1838,7 +1905,7 @@ t_stat cpu_boot (int32 unitno, DEVICE *dptr)
 {
 switch (cpu_model) {
 
-    case ALPHA_MODEL_MIKASA_4_266:
+    case ALPHA_PLATFORM_MIKASA:
         return mikasa_boot_rom (unitno);
 
     default:
@@ -1849,44 +1916,37 @@ return SCPE_ARG;
 
 /* CPU model */
 
+const ALPHA_CPU_PROFILE *alpha_cpu_get_profile (void)
+{
+const ALPHA_CPU_PROFILE *profile = &cpu_profiles[cpu_module];
+
+if (profile->platform == cpu_model)
+    return profile;
+return &cpu_profiles[(cpu_model == ALPHA_PLATFORM_MIKASA)
+    ? ALPHA_CPU_MIKASA_4_266 : ALPHA_CPU_500AU];
+}
+
 t_stat cpu_set_model (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
-switch (val) {
+const ALPHA_CPU_PROFILE *profile;
 
-    case ALPHA_MODEL_500AU:
-        cpu_model = ALPHA_MODEL_500AU;
-        impl_ver = IMPLV_EV5;
-        arch_mask = AMASK_BWX | AMASK_PRC;
-        break;
-
-    case ALPHA_MODEL_MIKASA_4_266:
-        cpu_model = ALPHA_MODEL_MIKASA_4_266;
-        impl_ver = IMPLV_EV4;
-        arch_mask = 0;
-        break;
-
-    default:
-        return SCPE_ARG;
-        }
+if ((val < 0) || ((size_t) val >= sizeof (cpu_profiles) / sizeof (cpu_profiles[0])))
+    return SCPE_ARG;
+cpu_module = (uint32) val;
+profile = &cpu_profiles[cpu_module];
+cpu_model = profile->platform;
+impl_ver = profile->implementation;
+arch_mask = profile->architecture_mask;
 return SCPE_OK;
 }
 
 t_stat cpu_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
-switch (cpu_model) {
+const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
 
-    case ALPHA_MODEL_500AU:
-        fprintf (st, "AlphaStation 500au (EV5/21164 profile)");
-        break;
-
-    case ALPHA_MODEL_MIKASA_4_266:
-        fprintf (st, "AlphaServer 1000 4/266 Mikasa (EV45/21064A profile)");
-        break;
-
-    default:
-        fprintf (st, "unknown Alpha model %u", cpu_model);
-        break;
-        }
+fprintf (st, "%s%s (%s, %u Hz)\n", profile->name,
+    (profile->platform == ALPHA_PLATFORM_MIKASA) ? " Mikasa" : "",
+    profile->architecture, profile->frequency_hz);
 return SCPE_OK;
 }
 

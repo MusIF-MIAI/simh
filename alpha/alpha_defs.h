@@ -85,8 +85,27 @@
 #define IMPLV_EV6       0x2                             /* EV6 (21264) */
 #define IMPLV_EV7       0x3                             /* EV7 (21364) */
 
-#define ALPHA_MODEL_500AU           0
-#define ALPHA_MODEL_MIKASA_4_266    1
+#define ALPHA_PLATFORM_500AU        0
+#define ALPHA_PLATFORM_MIKASA       1
+
+/* The PAL and MMU select the platform independently of the CPU module. */
+#define ALPHA_MODEL_500AU           ALPHA_PLATFORM_500AU
+#define ALPHA_MODEL_MIKASA_4_266    ALPHA_PLATFORM_MIKASA
+
+typedef struct {
+    const char *name;
+    const char *architecture;
+    uint32 platform;
+    uint32 implementation;
+    uint32 architecture_mask;
+    uint32 frequency_hz;
+    t_uint64 hwrpb_cpu_type;
+    uint32 hwrpb_cpu_variant;
+    uint32 srm_cpu_version;
+    uint32 dc_stat_chip_id;
+    } ALPHA_CPU_PROFILE;
+
+const ALPHA_CPU_PROFILE *alpha_cpu_get_profile (void);
 
 /* Instruction formats */
 
