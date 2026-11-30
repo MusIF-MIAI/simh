@@ -276,7 +276,7 @@ Implemented:
     echoing command-address bits as a permanent busy state. Command and data
     writes also raise a short synthetic LCD busy transition for SRM polling
     loops.
-  - The DECchip 21040/Tulip shell can raise the platform ICU IRQ 11 when
+  - The DECchip 21040/Tulip shell can raise the platform ICU IRQ 0 (PCI slot 11 INTA) when
     masked CSR5 status bits are enabled in CSR7.
   - `DEP MIKASA SCCSCALE <n>` can be used as a debug accelerator for SRM
     delay loops. The default is `1`, which preserves the normal PAL `RSCC`

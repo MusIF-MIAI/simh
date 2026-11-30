@@ -1073,7 +1073,7 @@ return enabled != 0;
 #define MIKASA_TULIP_CMD_ALLMULTI   0x00000080u
 #define MIKASA_TULIP_CMD_PROMISC    0x00000040u
 #define MIKASA_TULIP_CMD_RXRUN      0x00000002u
-#define MIKASA_TULIP_IRQ            11
+#define MIKASA_TULIP_IRQ            0       /* PCI slot 11, INTA */
 #define MIKASA_TULIP_INTBIT         (1u << MIKASA_TULIP_IRQ)
 #define MIKASA_NCR_REG_SIZE         0x100
 #define MIKASA_NCR_BAR_SIZE         0x100
@@ -1219,6 +1219,7 @@ return enabled != 0;
 #define MIKASA_SRM_RTC_INTBIT        (1u << 8)
 #define MIKASA_PIT_IRQ              0
 #define MIKASA_ICU_HWRE_LEVEL       2
+#define MIKASA_VMS_PCI_IPL          20
 #define MIKASA_PIC_HWRE_LEVEL       1
 #define MIKASA_ELCR1_WRITABLE       0xF8
 #define MIKASA_ELCR2_WRITABLE       0xDE
@@ -63363,52 +63364,30 @@ if (lvl >= IPL_HMIN) {
         lvl = MIKASA_IPL_K_DEV;
         vec = MIKASA_SCB_IO;
         }
-    else if (lvl == (IPL_HMIN + MIKASA_ICU_HWRE_LEVEL)) {
-        /* HIER gates the ICU pin. The board mask selects its sources. */
+    else if (lvl == IPL_HMIN + MIKASA_ICU_HWRE_LEVEL) {
+        /* Mikasa hw_pio takes the lowest numbered unmasked ICU request. */
         uint32 active = mikasa_irq_summary & mikasa_irq_mask;
-        static const uint32 mikasa_irq_order[] = { 5, 2, 1, 0 };
-
-        for (i = 0; i < (sizeof (mikasa_irq_order) / sizeof (mikasa_irq_order[0])); i++) {
-            uint32 irq = mikasa_irq_order[i];
-            if (active & (1u << irq)) {
-                if ((irq == 1) || (irq == 2)) {
-                    lvl = MIKASA_IPL_K_DEV;
-                    vec = MIKASA_SCB_IO;
-                    break;
-                    }
-                if (irq == 0) {
-                    return mikasa_pal_mchk_logout (MIKASA_MCHK_K_DCSR);
-                    }
-                if (irq == 5) {
-                    uint8 nmisc = mikasa_nmi_ctrl;
-
-                    if ((nmisc & MIKASA_NMISC_M_SERR) &&
-                        ((nmisc & MIKASA_NMISC_M_SERR_EN) == 0)) {
-                        mikasa_nmi_ctrl =
-                            (nmisc | MIKASA_NMISC_M_SERR_EN) & 0x0F;
-                        return mikasa_pal_mchk_logout (
-                            MIKASA_MCHK_K_SIO_SERR);
-                        }
-                    if ((nmisc & MIKASA_NMISC_M_IOCHK) &&
-                        ((nmisc & MIKASA_NMISC_M_IOCHK_EN) == 0)) {
-                        mikasa_nmi_ctrl =
-                            (nmisc | MIKASA_NMISC_M_IOCHK_EN) & 0x0F;
-                        return mikasa_pal_mchk_logout (
-                            MIKASA_MCHK_K_SIO_IOCHK);
-                        }
-                    return SCPE_OK;
-                    }
-                vec = MIKASA_SCB_IO + ((irq + 0x10) << 4);
-                break;
-                }
+        for (i = 0; i < 16; i++) {
+            if (active & (1u << i))
+                return mikasa_pal_interrupt_post (MIKASA_INT_K_DEV,
+                    MIKASA_SCB_IO + ((i + 0x10) << 4), 0,
+                    pal_type == PAL_VMS ? MIKASA_VMS_PCI_IPL : MIKASA_IPL_K_DEV);
             }
-        if (vec == 0) {
-            for (i = 16; i > 0; i--) {
-                if (active & (1u << (i - 1))) {
-                    vec = MIKASA_SCB_IO + ((i - 1 + 0x10) << 4);
-                    break;
-                    }
-                }
+        }
+    else if (lvl == IPL_HMIN)
+        return mikasa_pal_mchk_logout (MIKASA_MCHK_K_DCSR);
+    else if (lvl == IPL_HMIN + 5) {
+        uint8 nmisc = mikasa_nmi_ctrl;
+
+        if ((nmisc & MIKASA_NMISC_M_SERR) &&
+            ((nmisc & MIKASA_NMISC_M_SERR_EN) == 0)) {
+            mikasa_nmi_ctrl = (nmisc | MIKASA_NMISC_M_SERR_EN) & 0x0F;
+            return mikasa_pal_mchk_logout (MIKASA_MCHK_K_SIO_SERR);
+            }
+        if ((nmisc & MIKASA_NMISC_M_IOCHK) &&
+            ((nmisc & MIKASA_NMISC_M_IOCHK_EN) == 0)) {
+            mikasa_nmi_ctrl = (nmisc | MIKASA_NMISC_M_IOCHK_EN) & 0x0F;
+            return mikasa_pal_mchk_logout (MIKASA_MCHK_K_SIO_IOCHK);
             }
         }
     }
@@ -66266,6 +66245,13 @@ uint32 ipl = ev4_state.ipl & 0x7;
 uint32 mask = (uint32) ((ev4_state.paltemp_raw[22] >> (ipl * 8)) & 0xFF);
 
 ev4_state.hier = (mask >> 1) & 0x3F;
+/* VMS enables the PCI pin at every IPL below device IPL, then masks it
+   throughout the handler. The OSF eight-entry table is indexed differently. */
+if (pal_type == PAL_VMS && mikasa_pal_uses_simh_ipl ()) {
+    ev4_state.hier &= ~(1u << MIKASA_ICU_HWRE_LEVEL);
+    if (ev4_state.ipl < MIKASA_VMS_PCI_IPL)
+        ev4_state.hier |= 1u << MIKASA_ICU_HWRE_LEVEL;
+    }
 ev4_state.hier_pc0 = mask & 0x01;
 ev4_state.hier_pc1 = (mask >> 7) & 0x01;
 }
@@ -71003,7 +70989,7 @@ mikasa_tulip_cfg[0x00 >> 2] = 0x00021011u;
 mikasa_tulip_cfg[0x04 >> 2] = 0x02800001u;
 mikasa_tulip_cfg[0x08 >> 2] = 0x02000002u;
 mikasa_tulip_cfg[0x10 >> 2] = 0x00000001u;
-mikasa_tulip_cfg[0x3C >> 2] = 0x0000010Bu;
+mikasa_tulip_cfg[0x3C >> 2] = 0x00000100u | MIKASA_TULIP_IRQ;
 mikasa_tulip_init_srom ();
 mikasa_tulip_reset_regs ();
 memset (mikasa_vga_cfg, 0, sizeof (mikasa_vga_cfg));

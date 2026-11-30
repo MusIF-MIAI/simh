@@ -1,4 +1,4 @@
-"""Verify Mikasa Tulip descriptor DMA and frame filtering through SIMH UDP."""
+"""Verify the Mikasa Tulip PROM, descriptor DMA, filtering, and interrupts."""
 import os
 import re
 import select
@@ -103,7 +103,7 @@ def run():
                 cmd('dep pc 1000')
                 cmd('step 6')
                 assert examine('r7') & 0x10001 == 0x10001
-                assert examine('mikasa irqsmm') & 0x800
+                assert examine('mikasa irqsmm') & 0x1
                 # A DC21040 driver resets the CSR9 byte pointer before reading
                 # the DEC station address PROM and its synchronization pattern.
                 prom_reader = (mem(0x2c, 31, 2, 0x48), mem(0x28, 7, 2, 0x48),
@@ -159,7 +159,37 @@ def run():
                 assert examine('r7') & 0x10040 == 0x10040
                 cmd('step 2')
                 assert examine('r7') & 0x10045 == 0
-                assert examine('mikasa irqsmm') & 0x800 == 0
+                assert examine('mikasa irqsmm') & 0x1 == 0
+                # Deliver a level-triggered interrupt through the VMS SCB.
+                # Hold IPL 20 while stopping TX, then lower IPL to release INTA.
+                cmd('dep mikasa paldapb 1')
+                cmd('dep -l 11F0 A')  # SWPPAL with a VMS PCB
+                cmd('dep r16 0')
+                cmd('dep r17 1200')
+                cmd('dep r18 6000')
+                cmd('dep pc 11F0')
+                cmd('step 1')
+                assert examine('paltype') == 1
+                cmd('dep dmapen 0')
+                cmd('dep mikasa palscbb 0')
+                cmd('dep mikasa irqmask 1')
+                deposit(0x900, struct.pack('<Q', 0x1800))
+                deposit(0x1800, struct.pack('<I', 0xc3ffffff))
+                cmd('dep r30 8000')
+                cmd('dep r16 14')
+                cmd('dep r10 8002')  # abnormal interrupt and TX stopped
+                irq_program = (0x0f, mem(0x2c, 31, 2, 0x30),
+                               mem(0x2c, 10, 2, 0x38), 0x0f, 0xc3ffffff)
+                deposit(0x1200, struct.pack('<5I', *irq_program))
+                cmd('dep pc 1200')
+                cmd('step 3')
+                assert examine('pc') == 0x120c
+                assert examine('mikasa irqsmm') & 1
+                cmd('dep r16 7')
+                cmd('step 6')
+                assert examine('pc') == 0x1800
+                assert examine('mikasa palipl') == 20
+                assert examine('r30') == 0x7fc0  # one interrupt frame
             finally:
                 sim.stdin.write(b'quit\n')
                 sim.stdin.flush()
@@ -167,7 +197,7 @@ def run():
 
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as released:
             released.bind(local)
-        print('PASS Tulip TX/RX DMA over UDP, filter, FCS, RX stop/start and IRQ acknowledgment')
+        print('PASS Tulip PROM, TX/RX DMA over UDP, filter, FCS, RX stop/start, and VMS PCI interrupt')
 
 
 if __name__ == '__main__':
