@@ -163,6 +163,10 @@ For persistent writes use
 `python3 alpha/tools/mikasa_work_disks.py /path/to/fermi-overlays` on Linux.
 The helper uses QEMU and FUSE to expose four persistent qcow2 overlays backed
 by the original captures. Add `--check` to check that the mounts work and exit.
+At the SRM prompt, enter `BOOT DKA0`. Mikasa supplies the host's local date
+and time through the RTC. On the first boot of the historical disk, OpenVMS
+can ask you to confirm the date. Keep the same writable overlays on subsequent
+boots so OpenVMS retains its updated time reference.
 
 ## Current scope
 

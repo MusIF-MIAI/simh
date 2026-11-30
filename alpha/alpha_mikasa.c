@@ -3660,9 +3660,8 @@ return sim_messagef (SCPE_ARG,
     "MIKASA: HALT must be IN or OUT\n");
 }
 
-static uint8 mikasa_rtc_read_data (void)
+static uint8 mikasa_rtc_read_data (uint8 index)
 {
-uint8 index = mikasa_rtc_index & 0x7F;
 uint8 val;
 time_t now;
 struct tm *tm;
@@ -9250,7 +9249,7 @@ if (port == MIKASA_ISA_PORTB)
 if (port == MIKASA_ISA_RTC_INDEX)
     return mikasa_rtc_index;
 if (port == MIKASA_ISA_RTC_DATA)
-    return mikasa_rtc_read_data ();
+    return mikasa_rtc_read_data (mikasa_rtc_index & 0x7F);
 if ((port >= MIKASA_ISA_DMA_PAGE) && (port < (MIKASA_ISA_DMA_PAGE + 0x10)))
     return mikasa_dma_page_reg[port - MIKASA_ISA_DMA_PAGE];
 if ((port >= MIKASA_ISA_DMA2) && (port < (MIKASA_ISA_DMA2 + 0x20)))
@@ -63357,8 +63356,8 @@ if (lvl >= IPL_HMIN) {
     if ((mikasa_pal_live_hirr () & HIRR_M_HWR) == 0)
         return SCPE_OK;
     if (lvl == IPL_HMIN + MIKASA_RTC_HWRE_LEVEL) {
-        mikasa_rtc_index = MIKASA_RTC_INTR;
-        (void) mikasa_rtc_read_data ();
+        /* The PAL acknowledgment must preserve the ISA index latch. */
+        (void) mikasa_rtc_read_data (MIKASA_RTC_INTR);
         return mikasa_pal_interrupt_post (MIKASA_INT_K_CLK,
             MIKASA_SCB_TIMER, 0,
             pal_type == PAL_VMS ? MIKASA_VMS_CLOCK_IPL : MIKASA_IPL_K_CLK);
