@@ -12,6 +12,12 @@ OpenVMS bootstrap messages use `BOOT DKA0 -FL 0,10000`. Both commands take
 their effective flags from SRM. The debug profile
 `BIN/alpha alpha/mikasa-fermi-debug.ini` attaches the original images read-only.
 
+For a local profile named `fermi.ini`, run `BIN/alpha fermi.ini` in a
+VT-compatible terminal. Enter `BOOT DKA0` at `>>>`. Once OpenVMS prints
+`SYSTEM job terminated at` and the accounting summary, press Return on
+OPA0 for `Username:`. The recovered site's interactive DCL prompt is
+`$Fermi: `. Its login procedures query the terminal type.
+
 The debug and writable profiles select `SET MIKASA REFERENCEBOOT` before
 `BOOT CPU`. SRM starts APB, which prepares the file cache, passes its virtual
 address to SYSBOOT, and keeps that mapping across the transfer. The comparison
@@ -129,18 +135,31 @@ On four fresh writable overlays FERMI mounted the system disk and the
 FERMI_USR, FERMI_USR1 and SPOOL volumes. OpenVMS completed site startup
 and enabled 64 interactive logins. After the SYSTEM startup job ended,
 Return on OPA0 produced the university banner and an interactive
-`Username:` prompt. Authentication and long-running operation remain
-untested.
+`Username:` prompt. A later flags-zero boot also accepted the SYSTEM
+login, mounted all four disks, wrote and reread a scratch file and
+logged out. Continuous operation over longer intervals remains untested.
+
+A stall immediately after `Start DECnet phase IV` was traced to an
+OPA0 write. STARTUP had created NETACP and was waiting on event flag 29
+to print its PID. IRQ4 was unmasked with the UART request still high and
+no edge latched in the PIC. The SRM console callbacks now rearm the
+UART interrupt enables as the firmware COM driver does. Run
+`BIN/alpha alpha/tests/mikasa-console-interrupt.ini` for the callback,
+CTB and PIC regression.
 
 To test Ethernet on loopback, bind a UDP peer on 127.0.0.1 and run
 `attach tulip udp:40000:127.0.0.1:40001` before boot, substituting
 the peer's port for 40001 and a free simulator port for 40000.
 `show tulip` confirms the attachment. In the FERMI boot SRM detected
-the 21040 in PCI slot 11. With or without the UDP attachment, DECnet
-reported DEVOFFLINE for EWA-0 and MultiNet failed to read the se0 MAC.
+the 21040 in PCI slot 11. Earlier builds advertised PCI revision 0x02.
+With or without UDP, DECnet reported DEVOFFLINE for EWA-0 and MultiNet
+failed to read the se0 MAC.
 Through MultiNet initialization the UDP peer saw only SIMH's initial
 reflection probe. Breakpoints on the emulated CSR byte-read and
-longword-write handlers recorded no calls during network startup.
+longword-write handlers recorded no calls during network startup. With
+the corrected station PROM, slot 11 INTA routing and PCI revision 0x23,
+the FERMI driver selected 10BaseT and DECnet reported EWA-0 circuit up
+in a loopback UDP boot. Communication with a peer node remains untested.
 
 The VMS PAL path delivers RTC interrupts at SCB vector 0x600 and IPL 22.
 Software interrupts at vectors 0x580 and 0x570 also reach the guest.
