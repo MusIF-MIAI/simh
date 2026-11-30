@@ -61579,7 +61579,10 @@ if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
         }
     hwrpb_crb_last = current;
     }
-if (((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
+/* SRM supplies the reference HWRPB and OpenVMS updates its working fields.
+   A guest store must not rebuild it and flush the active translations. */
+if (!mikasa_reference_boot_active &&
+    ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_HANDOFF)) &&
     !mikasa_hwrpb_repair_active &&
     (write_end >= pa)) {
