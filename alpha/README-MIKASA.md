@@ -194,6 +194,14 @@ and time through the RTC. On the first boot of the historical disk, OpenVMS
 can ask you to confirm the date. Keep the same writable overlays on subsequent
 boots so OpenVMS retains its updated time reference.
 
+On FERMI, use `SHOW TIME` to check the guest clock. OPCOM timestamps each
+message separately from the DECnet event inside it. The recovered Phase IV
+`EVL.EXE` rejects November 2026 in its date converter (file offset
+`0x95f4`). Its caller still copies the three output fields. In one boot,
+those fields decoded as January 1977, 1991 and 2000 while OPCOM continued
+to report November 2026. Diagnose an EWA-0 circuit fault using the event
+code and reason.
+
 ## Selecting an AlphaServer 1000 processor
 
 Select the CPU module before `BOOT CPU`. The three EV4-family modules use the
