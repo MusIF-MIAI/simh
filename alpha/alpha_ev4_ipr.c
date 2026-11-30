@@ -198,20 +198,9 @@ if (is_ibox) switch (idx) {
     case 13:                                            /* SIRR */
         res = ((t_uint64) (ev4_state.sirr & SIRR_M_SIRR)) << SIRR_V_SIRR;
         break;
-    case 12: {                                          /* HIRR */
-        uint32 pins = 0, i;
-        for (i = 0; i < IPL_HLVL; i++) {
-            if (int_req[i])
-                pins |= 1u << i;
-            }
-        res = ev4_hirr_bits (pins) |
-            (pins ? 0x02 : 0) |
-            ((ev5_crd || ev4_state.hirr_crr) ? (1u << 4) : 0) |
-            (ev4_state.hirr_pc0 ? (1u << 9) : 0) |
-            (ev4_state.hirr_pc1 ? (1u << 8) : 0) |
-            (ev4_state.hirr_slr ? (1u << 13) : 0);
+    case 12:                                            /* HIRR */
+        res = mikasa_pal_live_hirr ();
         break;
-        }
     case 10:                                            /* EXC_SUM */
         res = trap_summ & TRAP_SUMM_RW;
         break;

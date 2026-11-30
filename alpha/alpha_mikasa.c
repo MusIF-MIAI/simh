@@ -653,8 +653,6 @@ return enabled != 0;
 #define MIKASA_SYSBOOT_SYSTEM_PTE_FLAGS \
     (MIKASA_BOOT_IMAGE_PTE_FLAGS | PTE_ASM)
 #define MIKASA_CPU_INFO_QW_PA       0x00004080
-#define MIKASA_CPU_TYPE             2
-#define MIKASA_CPU_VERSION          3
 #define MIKASA_VAX_SID_TYPE         0x17
 #define MIKASA_VAX_SID              (((uint32) MIKASA_VAX_SID_TYPE) << 24)
 #define MIKASA_VAX_XSID_TYPE        0x01
@@ -1217,7 +1215,6 @@ return enabled != 0;
 #define MIKASA_NCR_STEST3_WRITABLE  0xF7
 #define MIKASA_NCR_IRQ              12
 #define MIKASA_NCR_INTBIT           (1u << MIKASA_NCR_IRQ)
-#define MIKASA_SRM_RTC_INTBIT        (1u << 8)
 #define MIKASA_PIT_IRQ              0
 #define MIKASA_ICU_HWRE_LEVEL       2
 #define MIKASA_VMS_PCI_IPL          20
@@ -1339,6 +1336,8 @@ return enabled != 0;
 #define MIKASA_ISA_ELCR1            0x4D0
 #define MIKASA_ISA_ELCR2            0x4D1
 #define MIKASA_ISA_OCP              0x530
+#define MIKASA_OCP_FANS_OK          0xC0
+#define MIKASA_OCP_OVERTEMP         0x08
 #define MIKASA_ISA_ICU_IRR          0x534
 #define MIKASA_ISA_ICU_IMR          0x536
 #define MIKASA_ISA_ICU_PRESENT      0x8000
@@ -1437,9 +1436,7 @@ return enabled != 0;
 #define HWRPB_CHECKSUM_OFF          0x120
 #define HWRPB_CRB_OFFSET_OFF        0x0C0
 #define HWRPB_ST_DEC_1000           17
-#define HWRPB_EV4_CPU               2
 #define HWRPB_SLOT_STATE_BOOT       0x1ED
-#define HWRPB_CPU_VAR_EV4           0x7
 #define HWRPB_HWPCB_PT_VA_OFF       0x50
 #define HWRPB_CTB_TYPE_TERMINAL     2
 #define HWRPB_PMR_USAGE_CONSOLE     1
@@ -2629,7 +2626,6 @@ static uint32 mikasa_pal_ps_ipl (t_uint64 ps);
 static uint32 mikasa_pal_ps_mode (t_uint64 ps);
 static t_uint64 mikasa_pal_pack_ps (uint32 ipl, uint32 mode);
 static t_uint64 mikasa_pal_read_ps (void);
-static t_uint64 mikasa_pal_live_hirr (void);
 static t_uint64 mikasa_pal_read_hier (void);
 static void mikasa_pal_apply_ipl_mask (void);
 static void mikasa_pal_init_int_mask (void);
@@ -2969,6 +2965,7 @@ static uint8 mikasa_ocp_busy_count = 0;
 static t_bool mikasa_halt_switch = FALSE;
 static t_bool mikasa_halt_pending = FALSE;
 uint32 mikasa_scc_scale = 1;
+t_uint64 mikasa_pcc_step = 0;
 
 UNIT mikasa_unit = { UDATA (&mikasa_svc, 0, 0) };
 
@@ -3775,6 +3772,7 @@ struct tm *tm;
 
 uint32 hz = mikasa_rtc_periodic_hz ();
 uint32 next_hz = MIKASA_CLOCK_HZ;
+int32 delay;
 
 /* Account for the interval that just elapsed at its scheduled rate. */
 mikasa_rtc_periodic_accum += hz;
@@ -3811,7 +3809,15 @@ if (next_hz != mikasa_clock_service_hz) {
     mikasa_rtc_periodic_accum = mikasa_rtc_periodic_accum * next_hz / mikasa_clock_service_hz;
     mikasa_clock_service_hz = next_hz;
     }
-sim_activate (uptr, sim_rtcn_calb (mikasa_clock_service_hz, MIKASA_CLOCK_TMR));
+delay = sim_rtcn_calb (mikasa_clock_service_hz, MIKASA_CLOCK_TMR);
+/* SRM measures RPCC across periodic RTC interrupts. Spread this interval's
+   oscillator cycles over the same instruction count as the board clock.
+   The optional SCCSCALE accelerator only applies before RTC startup. */
+if (delay > 0 && (mikasa_scc_scale <= 1 || mikasa_pcc_step != 0 ||
+    (mikasa_rtc_reg[MIKASA_RTC_STATUSB] & MIKASA_RTC_PIE)))
+    mikasa_pcc_step = ((t_uint64) alpha_cpu_get_profile ()->frequency_hz << 32) /
+        ((t_uint64) mikasa_clock_service_hz * (uint32) delay);
+sim_activate (uptr, delay);
 return SCPE_OK;
 }
 
@@ -4144,6 +4150,9 @@ else if (reg == 1) {
     if (mikasa_halt_pending)
         val |= MIKASA_OCP_HALT;
     }
+else if (reg == 2)
+    /* SRM distinguishes environmental faults from the RTC on IRQ4. */
+    val = (mikasa_ocp_reg[reg] & ~MIKASA_OCP_OVERTEMP) | MIKASA_OCP_FANS_OK;
 else
     val = mikasa_ocp_reg[reg];
 sim_debug (MIKASA_DBG_IO, &mikasa_dev,
@@ -5788,10 +5797,6 @@ static void mikasa_irq_update (void)
 uint32 active = mikasa_irq_summary & mikasa_irq_mask;
 uint32 rtc = (mikasa_rtc_reg[MIKASA_RTC_INTR] & MIKASA_RTC_IRQF) ? 1u : 0;
 uint32 pic = mikasa_pic_pending () ? 1u : 0;
-t_bool vms_clock = (pal_type == PAL_VMS) && mikasa_pal_uses_simh_ipl ();
-
-if (!vms_clock && rtc)
-    active |= mikasa_irq_mask & MIKASA_SRM_RTC_INTBIT;
 
 int_req[MIKASA_ICU_HWRE_LEVEL] =
     (int_req[MIKASA_ICU_HWRE_LEVEL] & ~mikasa_icu_int_req_bits) | active;
@@ -5799,8 +5804,7 @@ mikasa_icu_int_req_bits = active;
 int_req[MIKASA_PIC_HWRE_LEVEL] =
     (int_req[MIKASA_PIC_HWRE_LEVEL] & ~mikasa_pic_int_req_bits) | pic;
 mikasa_pic_int_req_bits = pic;
-/* Route the DS1287 directly to EV4 IRQ4 when the VMS PAL shim owns it. */
-rtc = vms_clock ? rtc : 0;
+/* DS1287 IRQ is wired to EV4 pin 4 independently of the PCI ICU. */
 int_req[MIKASA_RTC_HWRE_LEVEL] =
     (int_req[MIKASA_RTC_HWRE_LEVEL] & ~mikasa_rtc_int_req_bits) | rtc;
 mikasa_rtc_int_req_bits = rtc;
@@ -9240,9 +9244,6 @@ uint32 imr = mikasa_irq_mask | MIKASA_ISA_ICU_PRESENT;
 uint32 reg;
 uint8 val;
 
-if ((mikasa_rtc_reg[MIKASA_RTC_INTR] & MIKASA_RTC_IRQF) &&
-    !(pal_type == PAL_VMS && mikasa_pal_uses_simh_ipl ()))
-    irr |= MIKASA_SRM_RTC_INTBIT;
 irr = (~irr) & M16;
 if (mikasa_ncr_io_read (port, &val))
     return val;
@@ -43437,9 +43438,7 @@ void mikasa_sysboot_pre_instruction (t_uint64 pc)
 
     uint32 st = mikasa_hwrpb_long (0x050, HWRPB_ST_DEC_1000);
 uint32 sys_var = mikasa_hwrpb_long (0x058, 0);
-uint32 proc_type = HWRPB_EV4_CPU;
-uint32 proc_type_hi = 0;
-uint32 proc_var = HWRPB_CPU_VAR_EV4;
+uint32 proc_type, proc_type_hi, proc_var;
 uint32 proc_var_hi = 0;
 uint32 proc_rev = 0;
 uint32 proc_rev_hi = 0;
@@ -43751,6 +43750,10 @@ if (mikasa_cached_env_flag (&mikasa_env_trace_pal_stop,
 	mikasa_trace_sync_hook_stage (pc, "before-identity-return");
 	if ((pc < 0x169E0) || (pc > 0x16BD4))
 	    return;
+const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
+proc_type = (uint32) profile->hwrpb_cpu_type;
+proc_type_hi = (uint32) (profile->hwrpb_cpu_type >> 32);
+proc_var = profile->hwrpb_cpu_variant;
 	if (ADDR_IS_MEM (mikasa_hwrpb_pa + 0x0A0 + sizeof (t_uint64) - 1)) {
     t_uint64 off = ReadPQ (mikasa_hwrpb_pa + 0x0A0);
 
@@ -46899,9 +46902,11 @@ return;
 
 static void mikasa_set_cpu_info (void)
 {
+const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
+
 if (mikasa_pal_valid_phys (MIKASA_CPU_INFO_QW_PA, sizeof (t_uint64))) {
     M[MIKASA_CPU_INFO_QW_PA >> 3] =
-        (((t_uint64) MIKASA_CPU_TYPE) << 32) | MIKASA_CPU_VERSION;
+        (profile->hwrpb_cpu_type << 32) | profile->srm_cpu_version;
     }
 }
 
@@ -52789,6 +52794,7 @@ return;
 
 static void mikasa_restore_hwrpb_static_fields (t_uint64 hwrpb_pa)
 {
+const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
 t_uint64 pcs_off = MIKASA_PROCESSOR_OFF;
 t_uint64 pcs_size = MIKASA_PROCESSOR_SIZE;
 t_uint64 proc_pa;
@@ -52825,7 +52831,7 @@ WritePQ (hwrpb_pa + 0x050, HWRPB_ST_DEC_1000);
 WritePQ (hwrpb_pa + 0x058, 0);
 WritePQ (hwrpb_pa + 0x060, 0);
 WritePQ (hwrpb_pa + 0x068, 1024 * 4096);
-WritePQ (hwrpb_pa + 0x070, 266000000);
+WritePQ (hwrpb_pa + 0x070, profile->frequency_hz);
 WritePQ (hwrpb_pa + 0x078, vptb);
 WritePQ (hwrpb_pa + 0x090, 1);
 WritePQ (hwrpb_pa + 0x098, pcs_size);
@@ -52851,8 +52857,8 @@ WritePQ (proc_pa + 0x020, ptbr >> VA_N_OFF);
 WritePQ (proc_pa + HWRPB_HWPCB_PT_VA_OFF, vptb);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_FLAGS, HWRPB_SLOT_STATE_BOOT);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_PAL_REV, 0);
-WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_TYPE, HWRPB_EV4_CPU);
-WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_VAR, HWRPB_CPU_VAR_EV4);
+WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_TYPE, profile->hwrpb_cpu_type);
+WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_VAR, profile->hwrpb_cpu_variant);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_REV, 0);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_HALT_PCBB, proc_pa);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_HALT_REASON, 0);
@@ -66216,7 +66222,7 @@ mikasa_pal_set_paltemp_raw (22, mask);                    /* ptIntMask */
 mikasa_pal_set_hier_from_ipl (ev4_state.ipl);
 }
 
-static t_uint64 mikasa_pal_live_hirr (void)
+t_uint64 mikasa_pal_live_hirr (void)
 {
 uint32 pins = 0;
 uint32 i;
@@ -66228,8 +66234,6 @@ for (i = 0; i < IPL_HLVL; i++) {
     }
 
 hirr = ev4_hirr_bits (pins);
-if (pins != 0)
-    hirr |= HIRR_M_HWR;
 if (ev5_crd || ev4_state.hirr_crr)
     hirr |= HIRR_M_CRR;
 if (ev4_state.hirr_pc0)
@@ -66238,6 +66242,9 @@ if (ev4_state.hirr_pc1)
     hirr |= HIRR_M_PC1;
 if (ev4_state.hirr_slr)
     hirr |= HIRR_M_SLR;
+/* EV4 HRM table 5-7: HWR summarizes enabled hardware requests. */
+if (hirr & mikasa_pal_read_hier ())
+    hirr |= HIRR_M_HWR;
 return hirr;
 }
 
@@ -70601,6 +70608,7 @@ return SCPE_OK;
 t_stat mikasa_boot_prepare (CONST char *bootdev, uint32 osflags,
     t_uint64 image_bytes)
 {
+const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
 t_uint64 mem_pages;
 t_uint64 console_pages;
 t_uint64 console_end;
@@ -70700,7 +70708,7 @@ WritePQ (hwrpb_pa + 0x050, HWRPB_ST_DEC_1000);         /* AlphaServer 1000 */
 WritePQ (hwrpb_pa + 0x058, 0);                         /* variation */
 WritePQ (hwrpb_pa + 0x060, 0);                         /* revision */
 WritePQ (hwrpb_pa + 0x068, 1024 * 4096);               /* interval freq */
-WritePQ (hwrpb_pa + 0x070, 266000000);                 /* cycle counter */
+WritePQ (hwrpb_pa + 0x070, profile->frequency_hz);        /* cycle counter */
 WritePQ (hwrpb_pa + 0x078, MIKASA_PT_SPACE_VA);        /* VPTB */
 WritePQ (hwrpb_pa + 0x090, 1);                         /* processors */
 WritePQ (hwrpb_pa + 0x098, MIKASA_PROCESSOR_SIZE);
@@ -70717,9 +70725,9 @@ WritePQ (proc_pa + 0x020, MIKASA_L1_PT_PA >> VA_N_OFF); /* initial PTBR */
 WritePQ (proc_pa + HWRPB_HWPCB_PT_VA_OFF, MIKASA_PT_SPACE_VA);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_FLAGS, HWRPB_SLOT_STATE_BOOT);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_PAL_REV, 0);       /* PAL revision */
-WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_TYPE, HWRPB_EV4_CPU);
+WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_TYPE, profile->hwrpb_cpu_type);
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_VAR,
-    HWRPB_CPU_VAR_EV4);                                /* VAX FP, IEEE FP, PE */
+    profile->hwrpb_cpu_variant);                       /* VAX FP, IEEE FP, PE */
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_REV, 0);      /* revision */
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_HALT_PCBB, proc_pa); /* halt PCBB */
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_HALT_REASON, 0);   /* bootstrap halt code */
@@ -71025,6 +71033,7 @@ memset (mikasa_ocp_ddram, ' ', sizeof (mikasa_ocp_ddram));
 mikasa_ocp_addr = 0;
 mikasa_ocp_busy_count = 0;
 mikasa_halt_pending = mikasa_halt_switch;
+mikasa_pcc_step = 0;
 mikasa_unit.wait = MIKASA_CLOCK_DELAY;
 sim_activate (&mikasa_unit, sim_rtcn_init_unit (&mikasa_unit,
     mikasa_unit.wait, MIKASA_CLOCK_TMR));

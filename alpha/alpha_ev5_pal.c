@@ -1099,18 +1099,8 @@ switch (idx) {
     case 11:                                            /* PAL_BASE */
         return ev5_palbase & 0x00000003FFFFC000;
 
-    case 12: {                                          /* HIRR */
-        uint32 pins = 0;
-        uint32 i;
-        t_uint64 res;
-
-        for (i = 0; i < IPL_HLVL; i++) {
-            if (int_req[i])
-                pins |= 1u << i;
-        }
-        res = ev4_hirr_bits (pins) | ((pins & ev4_hier) ? 0x02 : 0);
-        return res;
-        }
+    case 12:                                            /* HIRR */
+        return mikasa_pal_live_hirr ();
 
     case 13:                                            /* SIRR */
         return ((t_uint64) (ev5_sirr & SIRR_M_SIRR)) << SIRR_V_SIRR;
@@ -1157,8 +1147,8 @@ switch (idx) {
         ev5_va_lock = 0;
         return ev5_va;
 
-    case 12:                                            /* DC_STAT/C_STAT */
-        return 0;
+    case 12:                                            /* DC_STAT/C_STAT CHIP_ID<2:0> */
+        return alpha_cpu_get_profile ()->dc_stat_chip_id;
 
     case 16:                                            /* CC */
         return (((t_uint64) pcc_h) << 32) | ((t_uint64) pcc_l);

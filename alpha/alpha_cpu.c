@@ -270,6 +270,8 @@ t_stat cpu_show_virt (FILE *of, UNIT *uptr, int32 val, CONST void *desc);
 t_stat cpu_fprint_one_inst (FILE *st, uint32 ir, t_uint64 pc, t_uint64 ra, t_uint64 rb);
 t_stat mikasa_boot_rom (int32 unitno);
 extern uint32 mikasa_scc_scale;
+extern t_uint64 mikasa_pcc_step;
+static uint32 mikasa_pcc_fraction;
 extern uint32 mikasa_sysboot_pre_instruction_enabled;
 extern DEVICE mikasa_dev;
 extern void mikasa_sysboot_pre_instruction (t_uint64 pc);
@@ -498,7 +500,12 @@ while (reason == 0) {
 
     sim_interval = sim_interval - 1;                    /* count instr */
     if (pcc_enb) {
-        if ((cpu_model == ALPHA_PLATFORM_MIKASA) && mikasa_scc_scale)
+        if ((cpu_model == ALPHA_PLATFORM_MIKASA) && mikasa_pcc_step) {
+            t_uint64 cycles = mikasa_pcc_step + mikasa_pcc_fraction;
+            pcc_l += (uint32) (cycles >> 32);
+            mikasa_pcc_fraction = (uint32) cycles;
+            }
+        else if ((cpu_model == ALPHA_PLATFORM_MIKASA) && mikasa_scc_scale)
             pcc_l = pcc_l + mikasa_scc_scale;
         else
             pcc_l = pcc_l + 1;
@@ -1880,6 +1887,7 @@ if (rptr->loc == &cpu_model)
 
 t_stat cpu_reset (DEVICE *dptr)
 {
+mikasa_pcc_fraction = 0;
 sim_vm_reg_update = &cpu_restore_model;
 R[31] = 0;
 FR[31] = 0;
