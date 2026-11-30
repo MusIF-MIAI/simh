@@ -1992,8 +1992,7 @@ static t_bool mikasa_pal_reexecute_data_fault_instr (uint32 abval);
 static t_bool mikasa_io_rd (t_uint64 pa, t_uint64 *val, uint32 lnt);
 static t_bool mikasa_io_wr (t_uint64 pa, t_uint64 val, uint32 lnt);
 
-static void mikasa_rtc_init_defaults (void);
-static t_stat mikasa_nvram_save_file (void);
+static void mikasa_rtc_init_defaults (uint8 *regs);
 static void mikasa_zero_phys (t_uint64 pa, uint32 size);
 static t_stat mikasa_ensure_mem (void);
 static void mikasa_copy_cstr (char *dst, uint32 dst_size, const uint8 *src,
@@ -3535,6 +3534,13 @@ if (mikasa_rtc_reg[MIKASA_RTC_STATUSB] & MIKASA_RTC_BINARY)
 return (uint8) (((val / 10) << 4) | (val % 10));
 }
 
+static uint8 mikasa_rtc_encode_hour (uint32 hour)
+{
+if (mikasa_rtc_reg[MIKASA_RTC_STATUSB] & MIKASA_RTC_24HR)
+    return mikasa_rtc_encode (hour);
+return (hour >= 12 ? 0x80 : 0) | mikasa_rtc_encode ((hour + 11) % 12 + 1);
+}
+
 static t_bool mikasa_rtc_alarm_field_match (uint8 alarm, uint8 now)
 {
 if ((alarm & 0xC0) == 0xC0)
@@ -3549,7 +3555,7 @@ return mikasa_rtc_alarm_field_match (mikasa_rtc_reg[0x01],
     mikasa_rtc_alarm_field_match (mikasa_rtc_reg[0x03],
     mikasa_rtc_encode ((uint32) tm->tm_min)) &&
     mikasa_rtc_alarm_field_match (mikasa_rtc_reg[0x05],
-    mikasa_rtc_encode ((uint32) tm->tm_hour));
+    mikasa_rtc_encode_hour ((uint32) tm->tm_hour));
 }
 
 static uint32 mikasa_rtc_periodic_hz (void)
@@ -3586,57 +3592,61 @@ mikasa_irq_update ();
 return;
 }
 
-static void mikasa_rtc_init_defaults (void)
+static void mikasa_rtc_init_defaults (uint8 *regs)
 {
-memset (mikasa_rtc_reg, 0, sizeof (mikasa_rtc_reg));
-mikasa_rtc_reg[0x01] = 0xC0;
-mikasa_rtc_reg[0x03] = 0xC0;
-mikasa_rtc_reg[0x05] = 0xC0;
-mikasa_rtc_reg[MIKASA_RTC_STATUSA] = 0x26;
-mikasa_rtc_reg[MIKASA_RTC_STATUSB] = MIKASA_RTC_24HR;
-mikasa_rtc_reg[MIKASA_RTC_STATUSD] = MIKASA_RTC_POWER_OK;
-return;
+memset (regs, 0, MIKASA_RTC_NVRAM_SIZE);
+regs[0x01] = 0xC0;
+regs[0x03] = 0xC0;
+regs[0x05] = 0xC0;
+regs[MIKASA_RTC_STATUSA] = 0x26;
+regs[MIKASA_RTC_STATUSB] = MIKASA_RTC_24HR;
+regs[MIKASA_RTC_STATUSD] = MIKASA_RTC_POWER_OK;
 }
 
-static t_stat mikasa_nvram_save_file (void)
+static t_stat mikasa_nvram_write_file (const char *path, const uint8 *regs,
+    const char *mode)
 {
-FILE *fileref;
-t_stat r = SCPE_OK;
+FILE *fileref = sim_fopen (path, mode);
+size_t bytes;
 
-if (mikasa_nvram_path[0] == 0)
-    return SCPE_OK;
-fileref = sim_fopen (mikasa_nvram_path, "wb");
 if (fileref == NULL)
     return sim_messagef (SCPE_OPENERR,
-        "MIKASA: cannot open NVRAM image %s\n", mikasa_nvram_path);
-if (sim_fwrite (mikasa_rtc_reg, 1, MIKASA_RTC_NVRAM_SIZE, fileref) !=
-    MIKASA_RTC_NVRAM_SIZE)
-    r = SCPE_IOERR;
-fclose (fileref);
-return r;
+        "MIKASA: cannot open NVRAM image %s\n", path);
+bytes = sim_fwrite (regs, 1, MIKASA_RTC_NVRAM_SIZE, fileref);
+if (fclose (fileref) != 0 || bytes != MIKASA_RTC_NVRAM_SIZE)
+    return sim_messagef (SCPE_IOERR, "MIKASA: cannot write NVRAM image %s\n", path);
+return SCPE_OK;
 }
 
 t_stat mikasa_set_nvram (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
+uint8 regs[MIKASA_RTC_NVRAM_SIZE];
 FILE *fileref;
-size_t bytes;
+t_stat status;
 
-if ((cptr == NULL) || (*cptr == 0))
+if ((cptr == NULL) || (*cptr == 0) || strlen (cptr) >= sizeof (mikasa_nvram_path))
     return SCPE_ARG;
-strncpy (mikasa_nvram_path, cptr, sizeof (mikasa_nvram_path) - 1);
-mikasa_nvram_path[sizeof (mikasa_nvram_path) - 1] = 0;
 fileref = sim_fopen (cptr, "rb");
 if (fileref == NULL) {
-    mikasa_rtc_init_defaults ();
-    mikasa_nvram_loaded = TRUE;
-    return mikasa_nvram_save_file ();
+    if (errno != ENOENT)
+        return sim_messagef (SCPE_OPENERR, "MIKASA: cannot read NVRAM image %s\n", cptr);
+    mikasa_rtc_init_defaults (regs);
+    status = mikasa_nvram_write_file (cptr, regs, "wbx");
+    if (status != SCPE_OK)
+        return status;
     }
-bytes = sim_fread (mikasa_rtc_reg, 1, MIKASA_RTC_NVRAM_SIZE, fileref);
-fclose (fileref);
-if (bytes != MIKASA_RTC_NVRAM_SIZE)
-    return sim_messagef (SCPE_FMT,
-        "MIKASA: NVRAM image %s is not %u bytes\n", cptr,
-        MIKASA_RTC_NVRAM_SIZE);
+else {
+    size_t bytes = sim_fread (regs, 1, sizeof (regs), fileref);
+    int extra = fgetc (fileref);
+    int failed = ferror (fileref);
+    if (fclose (fileref) != 0 || failed)
+        return sim_messagef (SCPE_IOERR, "MIKASA: cannot read NVRAM image %s\n", cptr);
+    if (bytes != sizeof (regs) || extra != EOF)
+        return sim_messagef (SCPE_FMT, "MIKASA: NVRAM image %s is not %u bytes\n",
+            cptr, MIKASA_RTC_NVRAM_SIZE);
+    }
+strcpy (mikasa_nvram_path, cptr);
+memcpy (mikasa_rtc_reg, regs, sizeof (regs));
 mikasa_nvram_loaded = TRUE;
 mikasa_rtc_reg[MIKASA_RTC_STATUSD] = MIKASA_RTC_POWER_OK;
 sim_debug (MIKASA_DBG_RTC, &mikasa_dev,
@@ -3680,12 +3690,15 @@ static uint8 mikasa_rtc_read_data (uint8 index)
 {
 uint8 val;
 time_t now;
-struct tm *tm;
+struct tm *tm = NULL;
 
-now = time (NULL);
-tm = localtime (&now);
-if (tm == NULL)
-    return mikasa_rtc_reg[index];
+/* Status and CMOS RAM accesses need no host calendar conversion. */
+if (index <= 0x09 || index == MIKASA_RTC_CENTURY) {
+    now = time (NULL);
+    tm = localtime (&now);
+    if (tm == NULL)
+        return mikasa_rtc_reg[index];
+    }
 
 switch (index) {
     case 0x00:
@@ -3697,7 +3710,7 @@ switch (index) {
         break;
 
     case 0x04:
-        val = mikasa_rtc_encode ((uint32) tm->tm_hour);
+        val = mikasa_rtc_encode_hour ((uint32) tm->tm_hour);
         break;
 
     case 0x06:
@@ -3750,7 +3763,8 @@ uint8 index = mikasa_rtc_index & 0x7F;
 
 if ((index != MIKASA_RTC_INTR) && (index != MIKASA_RTC_STATUSD)) {
     mikasa_rtc_reg[index] = val;
-    (void) mikasa_nvram_save_file ();
+    if (mikasa_nvram_path[0])
+        (void) mikasa_nvram_write_file (mikasa_nvram_path, mikasa_rtc_reg, "wb");
     if (index == MIKASA_RTC_STATUSA)
         mikasa_rtc_periodic_accum = 0;
     if (index == MIKASA_RTC_STATUSB) {
@@ -70985,7 +70999,7 @@ mikasa_clock_service_hz = MIKASA_CLOCK_HZ;
 mikasa_rtc_last_update = 0;
 mikasa_rtc_last_alarm = 0;
 if (!mikasa_nvram_loaded)
-    mikasa_rtc_init_defaults ();
+    mikasa_rtc_init_defaults (mikasa_rtc_reg);
 else {
     mikasa_rtc_reg[MIKASA_RTC_INTR] = 0;
     mikasa_rtc_reg[MIKASA_RTC_STATUSD] = MIKASA_RTC_POWER_OK;
