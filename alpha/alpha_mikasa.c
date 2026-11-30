@@ -70635,19 +70635,11 @@ const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
 t_uint64 mem_pages;
 t_uint64 console_pages;
 t_uint64 console_end;
-t_uint64 heap_pages;
-t_uint64 os_pages;
-t_uint64 bitmap_bytes;
-t_uint64 bitmap_pages;
 t_uint64 hwrpb_pa = MIKASA_HWRPB_PA;
-t_uint64 mddt_pa = hwrpb_pa + MIKASA_MDDT_OFF;
 t_uint64 proc_pa = hwrpb_pa + MIKASA_PROCESSOR_OFF;
 t_uint64 ctb_pa = hwrpb_pa + MIKASA_CTB_OFF;
-t_uint64 bitmap_pa = MIKASA_PMR_BITMAP_PA;
-t_uint64 bitmap_cursor = bitmap_pa;
 t_uint64 boot_stack_top = MIKASA_BOOT_STACK_TOP;
 t_uint64 rebased_sp;
-uint32 cluster = 0;
 
 mikasa_direct_apb = TRUE;
 mikasa_reference_boot_active = FALSE;
@@ -70696,21 +70688,8 @@ mikasa_zero_phys (hwrpb_pa, MIKASA_HWRPB_SIZE);
 mem_pages = ((t_uint64) MEMSIZE) / MIKASA_PAGE_SIZE;
 console_end = mikasa_console_reserved_end ();
 console_pages = console_end / MIKASA_PAGE_SIZE;
-heap_pages = MIKASA_CONSOLE_HEAP_PAGES;
 if (mem_pages <= (console_pages + 1))
     return SCPE_NXM;
-if (mem_pages <= (console_pages + heap_pages))
-    heap_pages = mem_pages - console_pages - 1;
-os_pages = mem_pages - console_pages - heap_pages;
-if ((os_pages == 0) || (heap_pages == 0))
-    return SCPE_NXM;
-bitmap_bytes = (os_pages + 7) >> 3;
-bitmap_pages = (bitmap_bytes + MIKASA_PAGE_SIZE - 1) / MIKASA_PAGE_SIZE;
-if (!ADDR_IS_MEM (bitmap_pa + (bitmap_pages * MIKASA_PAGE_SIZE) - 1))
-    return SCPE_NXM;
-if ((bitmap_pa + bitmap_bytes) > (hwrpb_pa + MIKASA_HWRPB_SIZE))
-    return SCPE_NXM;
-mikasa_zero_phys (bitmap_pa, (uint32) (bitmap_pages * MIKASA_PAGE_SIZE));
 mikasa_apb_dma_valid = FALSE;
 mikasa_apb_trace_count = 0;
 mikasa_ptbr_write_trace_count = 0;
@@ -70755,16 +70734,6 @@ WritePQ (proc_pa + MIKASA_HWRPB_PCS_PROC_REV, 0);      /* revision */
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_HALT_PCBB, proc_pa); /* halt PCBB */
 WritePQ (proc_pa + MIKASA_HWRPB_PCS_HALT_REASON, 0);   /* bootstrap halt code */
 
-WritePQ (mddt_pa + 0x008, 0);                          /* optional PA */
-mikasa_write_mem_cluster (mddt_pa, cluster++, 0, console_pages,
-    0, HWRPB_PMR_USAGE_CONSOLE, FALSE, TRUE, &bitmap_cursor);
-mikasa_write_mem_cluster (mddt_pa, cluster++, console_pages,
-    os_pages, os_pages, 0, FALSE, TRUE, &bitmap_cursor);
-mikasa_write_mem_cluster (mddt_pa, cluster++, console_pages + os_pages,
-    heap_pages, 0, HWRPB_PMR_USAGE_CONSOLE, FALSE, TRUE, &bitmap_cursor);
-WritePQ (mddt_pa + 0x010, cluster);                     /* clusters */
-WritePQ (mddt_pa + 0x000, mikasa_sum_qwords (mddt_pa + 8,
-    MIKASA_MEMDSC_SIZE - 8));
 if (!mikasa_normalize_hwrpb_memory (hwrpb_pa, TRUE, TRUE))
     return SCPE_NXM;
 
