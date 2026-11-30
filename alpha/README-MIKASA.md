@@ -194,13 +194,30 @@ and time through the RTC. On the first boot of the historical disk, OpenVMS
 can ask you to confirm the date. Keep the same writable overlays on subsequent
 boots so OpenVMS retains its updated time reference.
 
+## Selecting an AlphaServer 1000 processor
+
+Select the CPU module before `BOOT CPU`. The three EV4-family modules use the
+Mikasa APECS system board and the same EV4 SRM payload. `SHOW CPU MODEL`
+reports the selection. Existing profiles using `SET CPU MIKASA` select the
+4/266.
+
+| SIMH command | Processor | Nominal clock |
+| --- | --- | --- |
+| `SET CPU MIKASA-4/200` | DECchip 21064 (EV4) | 200 MHz |
+| `SET CPU MIKASA-4/233` | DECchip 21064A (EV45) | 233 MHz |
+| `SET CPU MIKASA-4/266` | DECchip 21064A (EV45) | 266 MHz |
+
+FERMI's original system disk contains a hardware restart parameter block
+at byte offset `0x9d93c400`. Its processor slot identifies a 21064A-2
+(`0x0000000200000006`), its cycle counter frequency is 266666666 Hz, and
+its firmware system name is `AlphaServer 1000 4/266`. Select the 4/266 to
+reproduce this configuration. In OpenVMS, enter
+`WRITE SYS$OUTPUT F$GETSYI("HW_NAME")` to read the guest's model name.
+
 ## Current scope
 
 Implemented:
 
-- `SET CPU MIKASA-4/266`
-  - CPU implementation version is exposed as EV4-class.
-  - EV56+ architecture extensions are masked off for the 21064A/EV45 profile.
 - `SET CPU 1G`
   - Added because the recovered Fisica dump was tested with 1024 MB under SRM.
 - SRM-style raw disk devices:
