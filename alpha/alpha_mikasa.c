@@ -198,6 +198,7 @@ return enabled != 0;
 #define MIKASA_CONSOLE_PA_PD_OFF    0x1A20
 #define MIKASA_CONSOLE_CODE_OFF     0x1A40
 #define MIKASA_SWRPB_OFF            0x1B00
+#define MIKASA_SRM_MDDT_OFF         0x2000
 #define MIKASA_CONSOLE_VA_PD_PA     (MIKASA_HWRPB_PA + MIKASA_CONSOLE_VA_PD_OFF)
 #define MIKASA_CONSOLE_VA_PD_VA     (MIKASA_HWRPB_VA + MIKASA_CONSOLE_VA_PD_OFF)
 #define MIKASA_CONSOLE_FIXUP_PD_PA  (MIKASA_HWRPB_PA + MIKASA_CONSOLE_PA_PD_OFF)
@@ -47313,6 +47314,11 @@ mikasa_zero_phys (dest_pa, MIKASA_HWRPB_SIZE);
 for (i = 0; i < copy_size; i++)
     WritePB (dest_pa + i, ReadPB (source_pa + i));
 WritePQ (dest_pa + 0x000, dest_pa);
+/* The native descriptor table only has room for SRM's original clusters.
+   Build the expanded table after the native HWRPB and callback structures.
+   The DSR database immediately following the native table must survive. */
+if (copy_size <= MIKASA_SRM_MDDT_OFF)
+    WritePQ (dest_pa + 0x0C8, MIKASA_SRM_MDDT_OFF);
 WritePQ (dest_pa + HWRPB_CHECKSUM_OFF,
     mikasa_sum_qwords (dest_pa, HWRPB_CHECKSUM_OFF));
 sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
