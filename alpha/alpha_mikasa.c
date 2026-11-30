@@ -70992,7 +70992,7 @@ memset (mikasa_ncr_sense_ascq, 0, sizeof (mikasa_ncr_sense_ascq));
 memset (mikasa_tulip_cfg, 0, sizeof (mikasa_tulip_cfg));
 mikasa_tulip_cfg[0x00 >> 2] = 0x00021011u;
 mikasa_tulip_cfg[0x04 >> 2] = 0x02800001u;
-mikasa_tulip_cfg[0x08 >> 2] = 0x02000002u;
+mikasa_tulip_cfg[0x08 >> 2] = 0x02000023u; /* DC21040 pass 2.3 */
 mikasa_tulip_cfg[0x10 >> 2] = 0x00000001u;
 mikasa_tulip_cfg[0x3C >> 2] = 0x00000100u | MIKASA_TULIP_IRQ;
 mikasa_tulip_init_srom ();

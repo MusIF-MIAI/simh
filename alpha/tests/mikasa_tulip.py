@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def mem(op, ra, rb, disp=0):
-    return (op << 26) | (ra << 21) | (rb << 16) | disp
+    return (op << 26) | (ra << 21) | (rb << 16) | (disp & 0xffff)
 
 
 def desc(status, ctl, addr1, addr2):
@@ -100,6 +100,11 @@ def run():
                     0,
                 ]
                 deposit(0x1000, struct.pack('<8I', *program))
+                # Read the PCI class/revision dword relative to the BAR1 config address.
+                deposit(0xff8, struct.pack('<I', mem(0x28, 7, 0, (0x08 - 0x14) << 5)))
+                cmd('dep pc FF8')
+                cmd('step 1')
+                assert examine('r7') == 0x02000023  # Ethernet, DC21040 pass 2.3
                 cmd('dep pc 1000')
                 cmd('step 6')
                 assert examine('r7') & 0x10001 == 0x10001
