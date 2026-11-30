@@ -3128,6 +3128,18 @@ mikasa_pic_set_irq (MIKASA_UART_IRQ, pending);
 return;
 }
 
+/* SRM's COM driver disables and restores IER when enabling an interrupt
+   or polling an empty receive register. IRQ4 is edge-triggered. */
+static void mikasa_uart_rearm (uint8 enables)
+{
+mikasa_uart_ier = 0;
+mikasa_uart_update_irq ();
+mikasa_uart_ier = enables;
+if (enables & MIKASA_UART_IER_THRE)
+    mikasa_uart_thre_irq = TRUE;
+mikasa_uart_update_irq ();
+}
+
 static void mikasa_uart_transmit_complete (void)
 {
 mikasa_uart_thre_irq = TRUE;
@@ -62432,8 +62444,9 @@ return;
 static t_uint64 mikasa_console_set_term_intr (t_uint64 unit, t_uint64 mask)
 {
 t_uint64 offset, ctb, tx_vector, rx_vector, previous;
-uint32 tx = mask & 3;
-uint32 rx = (mask >> 8) & 3;
+uint32 rx = mask & 3;
+uint32 tx = (mask >> 8) & 3;
+uint8 enables = mikasa_uart_ier;
 uint8 irq = 1u << MIKASA_UART_IRQ;
 
 if (unit != 0 || (mask & ~0x303ULL) ||
@@ -62449,34 +62462,24 @@ if (!mikasa_pal_valid_phys (ctb, 0x38))
 tx_vector = ReadPQ (ctb + 0x28);
 rx_vector = ReadPQ (ctb + 0x30);
 previous = (tx_vector >> 63) | ((rx_vector >> 63) << 1);
-if (tx == 1 && rx == 1)
-    return previous;
-if (tx != 1) {
-    if (tx & 2) {
-        if (!(mikasa_uart_ier & MIKASA_UART_IER_THRE))
-            mikasa_uart_thre_irq = TRUE;
-        mikasa_uart_ier |= MIKASA_UART_IER_THRE | MIKASA_UART_IER_MS;
-        }
-    else
-        mikasa_uart_ier &= ~(MIKASA_UART_IER_THRE | MIKASA_UART_IER_MS);
+if (tx != 1)
     tx_vector = (tx_vector & ~Q_SIGN) | ((tx & 2) ? Q_SIGN : 0);
-    if ((tx_vector >> 63) != (previous & 1))
-        mikasa_write_phys_quad (ctb + 0x28, tx_vector);
-    }
-if (rx != 1) {
-    if (rx & 2)
-        mikasa_uart_ier |= MIKASA_UART_IER_RDA;
-    else
-        mikasa_uart_ier &= ~MIKASA_UART_IER_RDA;
+if (rx != 1)
     rx_vector = (rx_vector & ~Q_SIGN) | ((rx & 2) ? Q_SIGN : 0);
-    if ((rx_vector >> 63) != (previous >> 1))
-        mikasa_write_phys_quad (ctb + 0x30, rx_vector);
-    }
+if ((tx_vector >> 63) != (previous & 1))
+    mikasa_write_phys_quad (ctb + 0x28, tx_vector);
+if ((rx_vector >> 63) != (previous >> 1))
+    mikasa_write_phys_quad (ctb + 0x30, rx_vector);
+enables &= ~(MIKASA_UART_IER_THRE | MIKASA_UART_IER_MS | MIKASA_UART_IER_RDA);
+if (tx_vector & Q_SIGN)
+    enables |= MIKASA_UART_IER_THRE | MIKASA_UART_IER_MS;
+if (rx_vector & Q_SIGN)
+    enables |= MIKASA_UART_IER_RDA;
 if ((rx_vector | tx_vector) & Q_SIGN)
     mikasa_pic_imr[0] &= ~irq;
 else
     mikasa_pic_imr[0] |= irq;
-mikasa_uart_update_irq ();
+mikasa_uart_rearm (enables);
 return previous;
 }
 
@@ -62533,6 +62536,8 @@ switch (fnc) {
                 mikasa_uart_rbr_valid = FALSE;
                 mikasa_uart_update_irq ();
                 }
+            else if (mikasa_uart_ier)
+                mikasa_uart_rearm (mikasa_uart_ier);
             }
         else {
             c = sim_poll_kbd ();
