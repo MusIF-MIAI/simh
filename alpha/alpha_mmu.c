@@ -53,7 +53,6 @@
 #include <stdlib.h>
 
 extern t_uint64 trans_i (t_uint64 va);
-extern t_uint64 trans_d (t_uint64 va, uint32 acc);
 extern void mikasa_mem_write (t_uint64 pa, t_uint64 dat, uint32 lnt);
 extern void mikasa_debug_sysboot_image_write (t_uint64 va, t_uint64 pa,
     t_uint64 dat, uint32 size);
@@ -1531,12 +1530,15 @@ return (uint32) ReadPL (pa);
 
 void WriteB (t_uint64 va, t_uint64 dat)
 {
-t_uint64 pa;
-t_uint64 raw_pa;
+t_uint64 pa = dmapen ? trans_d (va, cm_wacc) : va;
 
-if (dmapen) pa = trans_d (va, cm_wacc);                 /* mapping on? */
-else pa = va;
-raw_pa = pa;
+WriteTranslatedB (va, pa, dat);
+}
+
+void WriteTranslatedB (t_uint64 va, t_uint64 raw_pa, t_uint64 dat)
+{
+t_uint64 pa = raw_pa;
+
 mikasa_sysboot_redirect_data (va, &pa);
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
     mikasa_trace_exec_init_boot_output_write ("WriteB", va, pa, dat,

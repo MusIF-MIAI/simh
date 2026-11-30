@@ -2601,7 +2601,6 @@ static t_bool mikasa_pal_proc_align_store (void);
 static t_uint64 mikasa_pal_read_una (t_uint64 va, uint32 size);
 static void mikasa_pal_write_una (t_uint64 va, t_uint64 val, uint32 size);
 static t_uint64 mikasa_pal_read_una_l (t_uint64 va);
-static void mikasa_pal_write_una_l (t_uint64 va, t_uint64 val);
 static t_stat mikasa_pal_cserve (void);
 static t_stat mikasa_pal_cserve_platform (void);
 static t_bool mikasa_pal_valid_phys (t_uint64 pa, uint32 size);
@@ -65498,6 +65497,31 @@ R[1] = c;
 return +1;
 }
 
+typedef struct {
+    t_uint64 va;
+    t_uint64 value;
+    t_uint64 pa[4];
+} MIKASA_QUEUE_LINK;
+
+/* A fault restarts the entire PAL instruction, including the deferred
+   predecessor lookup. Resolve every writable byte before changing a link.
+   Use the captured translations even if a write invalidates a DTB entry. */
+static void mikasa_pal_write_queue_links (MIKASA_QUEUE_LINK *links, uint32 count)
+{
+uint32 i, byte;
+
+for (i = 0; i < count; i++) {
+    for (byte = 0; byte < 4; byte++) {
+        t_uint64 va = links[i].va + byte;
+        links[i].pa[byte] = dmapen ? trans_d (va, cm_wacc) : va;
+        }
+    }
+for (i = 0; i < count; i++)
+    for (byte = 0; byte < 4; byte++)
+        WriteTranslatedB (links[i].va + byte, links[i].pa[byte],
+            links[i].value >> (byte * 8));
+}
+
 static t_int64 mikasa_pal_insquel (uint32 defer)
 {
 t_uint64 p = SEXT_L_Q (R[16]) & M64;
@@ -65536,12 +65560,8 @@ if ((getenv ("MIKASA_TRACE_QUEUE") != NULL) &&
         (unsigned long long) R[29], (unsigned long long) SP);
     queue_trace_count++;
     }
-(void) mikasa_pal_read_una_l ((s + 4) & M64);
-(void) mikasa_pal_read_una_l ((e + 4) & M64);
-mikasa_pal_write_una_l (e, s);
-mikasa_pal_write_una_l ((e + 4) & M64, p);
-mikasa_pal_write_una_l ((s + 4) & M64, e);
-mikasa_pal_write_una_l (p, e);
+MIKASA_QUEUE_LINK links[] = { { e, s }, { e + 4, p }, { s + 4, e }, { p, e } };
+mikasa_pal_write_queue_links (links, sizeof (links) / sizeof (links[0]));
 return (((s & M32) == (p & M32)) ? +1 : 0);
 }
 
@@ -65672,9 +65692,8 @@ if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     }
 if (e == p)
     return -1;
-(void) mikasa_pal_read_una_l ((s + 4) & M64);
-mikasa_pal_write_una_l (p, s);
-mikasa_pal_write_una_l ((s + 4) & M64, p);
+MIKASA_QUEUE_LINK links[] = { { p, s }, { s + 4, p } };
+mikasa_pal_write_queue_links (links, sizeof (links) / sizeof (links[0]));
 R[1] = e;
 return ((s == p) ? 0 : +1);
 }
@@ -65789,15 +65808,6 @@ val |= ReadB ((va + 1) & M64) << 8;
 val |= ReadB ((va + 2) & M64) << 16;
 val |= ReadB ((va + 3) & M64) << 24;
 return val & M32;
-}
-
-static void mikasa_pal_write_una_l (t_uint64 va, t_uint64 val)
-{
-WriteB (va, val);
-WriteB ((va + 1) & M64, val >> 8);
-WriteB ((va + 2) & M64, val >> 16);
-WriteB ((va + 3) & M64, val >> 24);
-return;
 }
 
 /* Minimal native VMS PAL dispatcher for bootstrap bring-up. */

@@ -5,11 +5,12 @@ AlphaServer 1000 4/266, DEC platform name Mikasa.
 
 ## Reproducing the FERMI boot
 
-Build with `make alpha` and run `BIN/alpha RegisterSanityCheck`. Use
-`BIN/alpha alpha/mikasa-fermi-debug.ini` with the four original images attached
-read-only. At the SRM prompt enter `boot dka0 -fl 0,10000`. The June checkout
-reproducibly reaches SYSTEM_PRIMITIVES_MIN.EXE and reports SYSBOOT-E-LDFAIL
-with status 0013809A before halting at PC 14E40.
+Build with `make alpha` and run `BIN/alpha RegisterSanityCheck`. Start the
+simulator with your four writable working disk images attached to DKA0,
+DKA100, DKA200 and DKA300. At the SRM prompt enter `BOOT DKA0`. For verbose
+OpenVMS bootstrap messages use `BOOT DKA0 -FL 0,10000`. Both commands take
+their effective flags from SRM. The debug profile
+`BIN/alpha alpha/mikasa-fermi-debug.ini` attaches the original images read-only.
 
 The debug and writable profiles select `SET MIKASA REFERENCEBOOT` before
 `BOOT CPU`. SRM starts APB, which prepares the file cache, passes its virtual
@@ -32,8 +33,14 @@ initializes its serial interrupt callbacks before IRQ4 is delivered. INITIODB
 loads SYS$TTDRIVER, SYS$PKEDRIVER and SYS$DKDRIVER, disconnects the primary
 boot driver, and returns to EXEC_INIT. The scheduler starts SWAPPER. After
 `%SWAPPER-I-SYSDISK`, the guest waits for the volume-valid bit in DKA0's
-unit control block at FFFFFFFF8105B280. Both read-only captures and writable
-overlays reached this loop with status 08000110 (online and busy).
+unit control block at FFFFFFFF8105B280. An earlier boot with flags zero stayed
+in this loop with status 08000110 (online and busy). The driver had queued
+its initialization callback at IPL 8. A translation miss partway through a
+PAL INSQUEL/D left the backward link partially written and the callback
+became unreachable. Absolute longword queue operations now translate every
+destination with write access before updating any link. Run
+`BIN/alpha alpha/tests/mikasa-absolute-queue.ini` to check fault and retry
+for both direct and deferred insertion and removal.
 On FERMI V6.2, DKDRIVER submits request FFFFFFFF8105C480 at FFFFFFFF8017A4F8
 and returns with R0=1. At the disk wait, the queue headed at FFFFFFFF81824820
 still contains one entry, the DKA0 UCB. Its forward and backward links point
@@ -163,7 +170,7 @@ For persistent writes use
 `python3 alpha/tools/mikasa_work_disks.py /path/to/fermi-overlays` on Linux.
 The helper uses QEMU and FUSE to expose four persistent qcow2 overlays backed
 by the original captures. Add `--check` to check that the mounts work and exit.
-At the SRM prompt, enter `BOOT DKA0 -FL 0,10000`. Mikasa supplies the host's local date
+At the SRM prompt, enter `BOOT DKA0`. Mikasa supplies the host's local date
 and time through the RTC. On the first boot of the historical disk, OpenVMS
 can ask you to confirm the date. Keep the same writable overlays on subsequent
 boots so OpenVMS retains its updated time reference.
