@@ -53121,6 +53121,8 @@ mikasa_crb_heap_size = callback_bytes;
 mikasa_zero_phys (callback_pa, (uint32) callback_bytes);
 mikasa_write_swrpb_queue_anchor (hwrpb_pa);
 
+/* The relocated block includes the CRB beyond the original SRM extent. */
+WritePQ (hwrpb_pa + 0x018, MIKASA_HWRPB_SIZE);
 WritePQ (hwrpb_pa + HWRPB_CRB_OFFSET_OFF, MIKASA_CRB_OFF);
 
 WritePQ (crb_pa + 0x000, dispatch_pd_va);              /* DISPATCH PD VA */
