@@ -720,6 +720,7 @@ return enabled != 0;
 #define MIKASA_LFU_KIND_SIZE        8
 #define MIKASA_LFU_TRAILER_OFF      0x23C
 #define MIKASA_ROM_LOAD_PA          0x00900000
+#define MIKASA_SROM_CYCLE_PS_PA     0x10
 #define MIKASA_ROM_WORKSPACE_SIZE   0x01000000
 #define MIKASA_PAL_ROM_SHADOW_SIZE  0x00004000
 #define MIKASA_AXPBOX_ROM_MEMSIZE   0x00200000
@@ -46929,6 +46930,12 @@ return mikasa_srm_os_handoff;
 static void mikasa_prepare_rom_cpu (t_uint64 pc, t_uint64 palbase)
 {
 uint32 i;
+uint32 hz = alpha_cpu_get_profile ()->frequency_hz;
+
+/* The CPU card SROM leaves the clock period in picoseconds at PA 0x10.
+   Native SRM uses it during POST to select its module identification. */
+WritePL (MIKASA_SROM_CYCLE_PS_PA, (uint32) ((1000000000000ULL + hz / 2) / hz));
+
 
 for (i = 0; i < 32; i++)
     R[i] = 0;
