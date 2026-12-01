@@ -49818,7 +49818,10 @@ if (!mikasa_va_in_range (map_va, MIKASA_SYSBOOT_SYSTEM_VA,
         *pa = MIKASA_SYSBOOT_S0S1_PA + (map_va - MIKASA_SYSBOOT_S0S1_VA);
     else if (mikasa_sysboot_pfn_database_va_to_pa (map_va, pa))
         return TRUE;
-    else if (mikasa_va_in_range (map_va, MIKASA_SYSBOOT_PFN_COLOR_ARRAY_VA,
+    /* The assisted bootstrap allocates the PFN color arrays here. During
+       reference boot OpenVMS owns this VA range, including its page faults. */
+    else if (!mikasa_reference_boot_active &&
+        mikasa_va_in_range (map_va, MIKASA_SYSBOOT_PFN_COLOR_ARRAY_VA,
         mikasa_sysboot_pfn_color_array_storage_bytes ()))
         *pa = mikasa_sysboot_pfn_color_array_pa () +
             (map_va - MIKASA_SYSBOOT_PFN_COLOR_ARRAY_VA);
