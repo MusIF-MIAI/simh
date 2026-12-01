@@ -69440,13 +69440,6 @@ if (!mikasa_direct_apb && !mikasa_srm_bootstrap_pal &&
     (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     (fnc != MPAL_CSERVE))
     return SCPE_NOFNC;
-if (mikasa_allow_extended_call_pal (fnc) &&
-    (((PC - 4) & M64) >= (MIKASA_BOOT_IMAGE_VA + 0x3000)) &&
-    (((PC - 4) & M64) < (MIKASA_BOOT_IMAGE_VA + 0x4000))) {
-    t_stat r = mikasa_console_callback ();
-
-    return r;
-    }
 if (mikasa_pal_decode_vms_veneer_call (fnc, &fnc)) {
     vms_veneer = TRUE;
     arg32 = (uint32) R[16];
