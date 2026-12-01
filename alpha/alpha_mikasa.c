@@ -1961,6 +1961,22 @@ static uint32 mikasa_sysboot_pending_header_dst = 0;
 static uint32 mikasa_sysboot_scratch_header_fid_high = 0;
 static const char *mikasa_sysboot_scratch_header_label = NULL;
 
+static t_bool mikasa_trace_nospts;
+static t_bool mikasa_trace_pfn_head_writes;
+static t_bool mikasa_trace_layout_cells;
+static t_bool mikasa_probe_low_write_reads;
+static t_bool mikasa_trace_scb_write;
+
+/* SET ENVIRONMENT at the console takes effect on the next RUN or CONTINUE. */
+void mikasa_refresh_trace_flags (void)
+{
+mikasa_trace_nospts = getenv ("MIKASA_TRACE_NOSPTS") != NULL;
+mikasa_trace_pfn_head_writes = getenv ("MIKASA_TRACE_PFN_HEAD_WRITES") != NULL;
+mikasa_trace_layout_cells = getenv ("MIKASA_TRACE_LAYOUT_CELLS_STDOUT") != NULL;
+mikasa_probe_low_write_reads = getenv ("MIKASA_PROBE_LOW_WRITE_READS") != NULL;
+mikasa_trace_scb_write = getenv ("MIKASA_TRACE_SCB_WRITE") != NULL;
+}
+
 static t_bool mikasa_cached_env_flag (int *cache, const char *name)
 {
 if (*cache < 0)
@@ -22378,9 +22394,9 @@ static void mikasa_trace_openvms_base_state_write (t_uint64 va, t_uint64 pa,
     if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
         (trace_count >= 2048) || (size == 0))
         return;
-    trace_stdout = getenv ("MIKASA_TRACE_NOSPTS") != NULL;
-    trace_pfn_stdout = getenv ("MIKASA_TRACE_PFN_HEAD_WRITES") != NULL;
-    trace_layout_stdout = getenv ("MIKASA_TRACE_LAYOUT_CELLS_STDOUT") != NULL;
+    trace_stdout = mikasa_trace_nospts;
+    trace_pfn_stdout = mikasa_trace_pfn_head_writes;
+    trace_layout_stdout = mikasa_trace_layout_cells;
     if (!trace_stdout && !trace_pfn_stdout && !trace_layout_stdout &&
         !(sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) != 0)))
         return;
@@ -22611,10 +22627,10 @@ t_bool probe_low_write;
 if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     (size == 0))
     return;
-probe_low_write = getenv ("MIKASA_PROBE_LOW_WRITE_READS") != NULL;
+probe_low_write = mikasa_probe_low_write_reads;
 if ((!sim_deb ||
     ((mikasa_dev.dctrl & (MIKASA_DBG_BOOT | MIKASA_DBG_PAL)) == 0)) &&
-    (getenv ("MIKASA_TRACE_SCB_WRITE") == NULL) &&
+    !mikasa_trace_scb_write &&
     !probe_low_write)
     return;
 dbg = (mikasa_dev.dctrl & MIKASA_DBG_BOOT) ? MIKASA_DBG_BOOT :
@@ -22622,7 +22638,7 @@ dbg = (mikasa_dev.dctrl & MIKASA_DBG_BOOT) ? MIKASA_DBG_BOOT :
 	mikasa_trace_sysboot_scb_write ("va", va, pa, dat, size);
 if ((!sim_deb ||
     ((mikasa_dev.dctrl & (MIKASA_DBG_BOOT | MIKASA_DBG_PAL)) == 0)) &&
-    (getenv ("MIKASA_TRACE_SCB_WRITE") != NULL) &&
+    mikasa_trace_scb_write &&
     !probe_low_write)
     return;
 
@@ -44009,7 +44025,7 @@ buf[i] = 0;
 return;
 }
 
-t_bool mikasa_read_boot_fetch_word (t_uint64 pa, uint32 *insn)
+static t_bool mikasa_read_boot_fetch_override (t_uint64 pa, uint32 *insn)
 {
 uint32 index;
 uint32 word;
@@ -44058,11 +44074,6 @@ static uint32 sysboot_bootcb_alloc_trace = 0;
 t_bool dbg_pal = sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_PAL) != 0);
 t_bool dbg_boot = sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) != 0);
 t_bool dbg_io = sim_deb && ((mikasa_dev.dctrl & MIKASA_DBG_IO) != 0);
-
-/* Compare SYSBOOT execution using instructions in translated guest RAM. */
-if (mikasa_reference_boot_active &&
-    (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING))
-    return FALSE;
 
 pa = pa & ~((t_uint64) 3);
 if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
@@ -46878,6 +46889,15 @@ if (dbg_boot &&
     sysboot_prim_fetch_trace++;
     }
 return TRUE;
+}
+
+t_bool mikasa_read_boot_fetch_word (t_uint64 pa, uint32 *insn)
+{
+/* Compare SYSBOOT execution using instructions in translated guest RAM. */
+if (mikasa_reference_boot_active &&
+    (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING))
+    return FALSE;
+return mikasa_read_boot_fetch_override (pa, insn);
 }
 
 void mikasa_palbase_changed (t_uint64 palbase)
@@ -66064,10 +66084,9 @@ void mikasa_trace_low_pc_cpu_jump (t_uint64 inst_pc, uint32 jump_ir,
 {
 static uint32 low_pc_trace = 0;
 
-if ((getenv ("MIKASA_TRACE_LOW_PC") == NULL) ||
-    (mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
+if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
     ((new_pc & ~((t_uint64) 3)) >= 0x1000) ||
-    (low_pc_trace >= 64))
+    (low_pc_trace >= 64) || (getenv ("MIKASA_TRACE_LOW_PC") == NULL))
     return;
 sim_printf ("MIKASA CPU low pc jump oldpc=%llX newpc=%llX "
     "ir=%08X ra=%u rb=%u rbv=%llX pal=%u mode=%u r0=%llX "

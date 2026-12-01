@@ -500,7 +500,12 @@ t_stat sim_instr (void)
 t_stat reason;
 int abortval;
 t_bool tracing;
+t_bool trace_jmp_post = FALSE;
 
+if (cpu_model == ALPHA_PLATFORM_MIKASA) {
+    mikasa_refresh_trace_flags ();
+    trace_jmp_post = getenv ("MIKASA_TRACE_JMP_POST") != NULL;
+    }
 PC = PC | pc_align;                                     /* put PC together */
 abortval = setjmp (save_env);                           /* set abort hdlr */
 if (abortval != 0) {                                    /* exception? */
@@ -870,7 +875,7 @@ while (reason == 0) {
     case OP_JMP:                                        /* JMP */
         PCQ_ENTRY;
         if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
-            (getenv ("MIKASA_TRACE_JMP_POST") != NULL) &&
+            trace_jmp_post &&
             (((PC >= 0xFFFFFFFF874C5D20ULL) &&
               (PC < 0xFFFFFFFF874C5D40ULL)) ||
              ((PC >= 0xFFFFFFFF82024000ULL) &&
@@ -894,7 +899,7 @@ while (reason == 0) {
         if (cpu_model == ALPHA_PLATFORM_MIKASA)
             mikasa_trace_low_pc_cpu_jump (inst_pc, ir, ra, rb, rbv, PC);
         if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
-            (getenv ("MIKASA_TRACE_JMP_POST") != NULL) &&
+            trace_jmp_post &&
             (((PC >= 0xFFFFFFFF874C5D20ULL) &&
               (PC < 0xFFFFFFFF874C5D40ULL)) ||
              ((PC >= 0xFFFFFFFF82024000ULL) &&
