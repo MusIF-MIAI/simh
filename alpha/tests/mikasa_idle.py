@@ -37,7 +37,41 @@ dep R5 1
 dep PC 1000"""
 
 
-def run(setting, program):
+# SWPIPL raises IPL to 8, then MTPR_SIRR requests software interrupt 3.
+MASKED_INTERRUPT = """dep -l 900 35
+dep -l 904 18
+dep R16 8
+dep PC 900
+step 1
+dep R16 3
+step 1
+if mikasa PALIPL!=8 exit 1
+dep PC 1000"""
+
+# After the idle interval, verify the request is still pending. Lower IPL
+# and require delivery through software interrupt vector 0x530.
+CHECK_DELIVERY = """set norunlimit
+dep -l 908 19
+dep PC 908
+step 1
+if R0!=8 exit 1
+dep mikasa PALSCBB 0
+dep -q 530 1400
+dep -q 538 0
+dep R30 1e00
+dep -l 90c 35
+dep -l 910 c3ffffff
+dep -l 1400 c3ffffff
+dep R16 0
+dep PC 90c
+break 1400
+set runlimit 200 instructions
+go
+if PC!=1400 exit 1
+if mikasa PALIPL!=3 exit 1"""
+
+
+def run(setting, program, after_idle=""):
     sim = Path(__file__).resolve().parents[2] / "BIN/alpha"
     # Permit immediate idling on the 100 Hz board clock. The run limit also
     # checks that idle never skips the stop event.
@@ -49,6 +83,7 @@ dep mikasa PALOS 1
 set runlimit 1000000 instructions
 go
 show clocks
+{after_idle}
 exit 0
 """
     with tempfile.TemporaryDirectory() as work:
@@ -67,6 +102,7 @@ if __name__ == "__main__":
     assert run("idle", WTINT)
     assert not run("noidle", WTINT)
     assert run("idle", SCHEDULER)
+    assert run("idle", SCHEDULER + "\n" + MASKED_INTERRUPT, CHECK_DELIVERY)
     # Changing the destination of a discarded register move preserves the
     # loop behavior but invalidates its scheduler signature.
     assert not run("idle", SCHEDULER.replace("47ff0419", "47ff0418"))

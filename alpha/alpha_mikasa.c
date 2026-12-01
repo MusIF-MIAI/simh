@@ -70077,7 +70077,7 @@ switch (fnc) {
         break;
 
     case MPAL_WTINT:
-        mikasa_idle ();
+        mikasa_idle (FALSE);
         R[0] = 0;
         break;
 

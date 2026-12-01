@@ -461,9 +461,9 @@ else
     pcc_l += intervals * (mikasa_scc_scale ? mikasa_scc_scale : 1);
 }
 
-void mikasa_idle (void)
+void mikasa_idle (t_bool respect_ipl)
 {
-if (sim_idle_enab && !sim_step && !pal_eval_intr (0)) {
+if (sim_idle_enab && !sim_step && !pal_eval_intr (respect_ipl)) {
     int32 skipped = sim_idle_until_event (MIKASA_CLOCK_TMR);
     if (pcc_enb && skipped > 0)
         mikasa_advance_pcc ((uint32)skipped);
@@ -918,7 +918,7 @@ while (reason == 0) {
     case OP_BR:                                         /* BR, BSR */
     case OP_BSR:
         if (ir == 0xc3ffff78 && sim_idle_enab && mikasa_vms_idle_branch (inst_pc))
-            mikasa_idle ();
+            mikasa_idle (TRUE);  /* Only deliverable interrupts wake SCH$IDLE. */
         PCQ_ENTRY;
         if (ra != 31) R[ra] = PC & ~((t_uint64) 3);     /* save PC */
         dsp = I_GETBDSP (ir);
