@@ -15,7 +15,7 @@ static ETH_DEV mikasa_eth_backend;
 static t_bool mikasa_eth_receive_enabled = FALSE;
 
 static UNIT mikasa_eth_unit = {
-    UDATA (&mikasa_eth_service, UNIT_ATTABLE, 0)
+    UDATA (&mikasa_eth_service, UNIT_ATTABLE | UNIT_IDLE, 0)
     };
 
 static DEBTAB mikasa_eth_debug[] = {

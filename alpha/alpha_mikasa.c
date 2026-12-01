@@ -1222,7 +1222,6 @@ return enabled != 0;
 #define MIKASA_PIC_HWRE_LEVEL       1
 #define MIKASA_ELCR1_WRITABLE       0xF8
 #define MIKASA_ELCR2_WRITABLE       0xDE
-#define MIKASA_CLOCK_TMR            0
 #define MIKASA_CLOCK_HZ             100
 #define MIKASA_CLOCK_DELAY          10000
 #define MIKASA_PIT_HZ               1193182u
@@ -2967,7 +2966,7 @@ static t_bool mikasa_halt_pending = FALSE;
 uint32 mikasa_scc_scale = 1;
 t_uint64 mikasa_pcc_step = 0;
 
-UNIT mikasa_unit = { UDATA (&mikasa_svc, 0, 0) };
+UNIT mikasa_unit = { UDATA (&mikasa_svc, UNIT_IDLE, 0) };
 
 DIB mikasa_dib = {
     MIKASA_COMANCHE_BASE, MIKASA_APECS_PCI_DENSE + MIKASA_APECS_PCI_DENSE_SIZE,
@@ -70078,7 +70077,7 @@ switch (fnc) {
         break;
 
     case MPAL_WTINT:
-        sim_idle (MIKASA_CLOCK_TMR, 0);
+        mikasa_idle ();
         R[0] = 0;
         break;
 

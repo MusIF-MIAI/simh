@@ -105,6 +105,8 @@ typedef struct {
     uint32 dc_stat_chip_id;
     } ALPHA_CPU_PROFILE;
 
+#define MIKASA_CLOCK_TMR 0
+void mikasa_idle (void);
 const ALPHA_CPU_PROFILE *alpha_cpu_get_profile (void);
 
 /* Instruction formats */

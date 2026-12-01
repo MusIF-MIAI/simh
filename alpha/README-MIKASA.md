@@ -18,6 +18,13 @@ VT-compatible terminal. Enter `BOOT DKA0` at `>>>`. Once OpenVMS prints
 OPA0 for `Username:`. The recovered site's interactive DCL prompt is
 `$Fermi: `. Its login procedures query the terminal type.
 
+To release host CPU while the guest is idle, add `SET CPU IDLE` before
+`BOOT CPU` in the local profile. At the SIMH prompt, `SHOW CPU IDLE`
+reports the setting and `SHOW CLOCKS` reports accumulated idle time.
+`SET CPU NOIDLE` restores the default. Mikasa recognizes PAL WTINT and the
+OpenVMS Alpha V6.2 scheduler idle loop after timer calibration. A guest
+with runnable background processes can keep a host core busy at the DCL prompt.
+
 The debug and writable profiles select `SET MIKASA REFERENCEBOOT` before
 `BOOT CPU`. SRM starts APB, which prepares the file cache, passes its virtual
 address to SYSBOOT, and keeps that mapping across the transfer. The comparison

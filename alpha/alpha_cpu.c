@@ -123,6 +123,7 @@
 */
 
 #include "alpha_defs.h"
+#include "alpha_ev5_defs.h"
 
 extern void mikasa_trace_low_pc_cpu_jump (t_uint64 inst_pc, uint32 ir,
     uint32 ra, uint32 rb, t_uint64 rbv, t_uint64 new_pc);
@@ -269,6 +270,8 @@ t_stat cpu_show_hist (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 t_stat cpu_show_virt (FILE *of, UNIT *uptr, int32 val, CONST void *desc);
 t_stat cpu_fprint_one_inst (FILE *st, uint32 ir, t_uint64 pc, t_uint64 ra, t_uint64 rb);
 t_stat mikasa_boot_rom (int32 unitno);
+extern uint32 itlb_cm;
+extern t_uint64 trans_i (t_uint64 va);
 extern uint32 mikasa_scc_scale;
 extern t_uint64 mikasa_pcc_step;
 static uint32 mikasa_pcc_fraction;
@@ -402,6 +405,10 @@ REG cpu_reg[] = {
     };
 
 MTAB cpu_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, "IDLE", "IDLE", &sim_set_idle, &sim_show_idle,
+      NULL, "Enable Mikasa wait-for-interrupt and OpenVMS idle detection" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL,
+      NULL, "Disable idle detection" },
     { MTAB_XTD|MTAB_VDV, ALPHA_CPU_500AU, NULL, "500AU",
       &cpu_set_model, NULL, NULL, "Set CPU model to AlphaStation 500au" },
     { MTAB_XTD|MTAB_VDV, ALPHA_CPU_MIKASA_4_266, NULL, "MIKASA",
@@ -441,6 +448,52 @@ DEVICE cpu_dev = {
     NULL, DEV_DYNM|DEV_DEBUG, 0,
     NULL, &cpu_set_size, NULL
     };
+
+/* Sleeping advances the free-running counter at the same rate as execution. */
+static void mikasa_advance_pcc (uint32 intervals)
+{
+if (mikasa_pcc_step) {
+    t_uint64 cycles = mikasa_pcc_step * intervals + mikasa_pcc_fraction;
+    pcc_l += (uint32)(cycles >> 32);
+    mikasa_pcc_fraction = (uint32)cycles;
+    }
+else
+    pcc_l += intervals * (mikasa_scc_scale ? mikasa_scc_scale : 1);
+}
+
+void mikasa_idle (void)
+{
+if (sim_idle_enab && !sim_step && !pal_eval_intr (0)) {
+    int32 skipped = sim_idle_until_event (MIKASA_CLOCK_TMR);
+    if (pcc_enb && skipped > 0)
+        mikasa_advance_pcc ((uint32)skipped);
+    }
+}
+
+/* OpenVMS Alpha V6.2 SCH$IDLE checks the idle CPU mask, calls the idle
+   hook and branches back to poll for work. Match the return from that hook
+   and the instructions on the already fetched kernel page, at any base. */
+static t_bool mikasa_vms_idle_branch (t_uint64 pc)
+{
+static const uint32 prefix[] = {
+    0xa2ee1750, 0x47ff0419, 0x46e50011, 0xe6200031,
+    0xa74d0048, 0xa76d0050, 0x6b5a4000
+    };
+t_uint64 pa;
+size_t i;
+
+if (cpu_model != ALPHA_PLATFORM_MIKASA || pal_type != PAL_VMS || pal_mode ||
+    itlb_cm != MODE_K || R[26] != pc || R[5] != 1 ||
+    VA_GETOFF (pc) < sizeof (prefix))
+    return FALSE;
+pa = trans_i (pc);
+if (!ADDR_IS_MEM (pa))
+    return FALSE;
+for (i = 0; i < sizeof (prefix) / sizeof (prefix[0]); ++i)
+    if (ReadPL (pa - sizeof (prefix) + i * 4) != prefix[i])
+        return FALSE;
+return TRUE;
+}
 
 t_stat sim_instr (void)
 {
@@ -500,13 +553,8 @@ while (reason == 0) {
 
     sim_interval = sim_interval - 1;                    /* count instr */
     if (pcc_enb) {
-        if ((cpu_model == ALPHA_PLATFORM_MIKASA) && mikasa_pcc_step) {
-            t_uint64 cycles = mikasa_pcc_step + mikasa_pcc_fraction;
-            pcc_l += (uint32) (cycles >> 32);
-            mikasa_pcc_fraction = (uint32) cycles;
-            }
-        else if ((cpu_model == ALPHA_PLATFORM_MIKASA) && mikasa_scc_scale)
-            pcc_l = pcc_l + mikasa_scc_scale;
+        if (cpu_model == ALPHA_PLATFORM_MIKASA)
+            mikasa_advance_pcc (1);
         else
             pcc_l = pcc_l + 1;
         }
@@ -869,6 +917,8 @@ while (reason == 0) {
 
     case OP_BR:                                         /* BR, BSR */
     case OP_BSR:
+        if (ir == 0xc3ffff78 && sim_idle_enab && mikasa_vms_idle_branch (inst_pc))
+            mikasa_idle ();
         PCQ_ENTRY;
         if (ra != 31) R[ra] = PC & ~((t_uint64) 3);     /* save PC */
         dsp = I_GETBDSP (ir);
