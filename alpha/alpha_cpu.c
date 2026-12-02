@@ -476,9 +476,12 @@ static const uint32 vms62_idle_prefix[] = {
     0xa2ee1750, 0x47ff0419, 0x46e50011, 0xe6200031,
     0xa74d0048, 0xa76d0050, 0x6b5a4000
     };
-static const uint32 vms73_idle_prefix[] = {
+static const uint32 vms73_idle_prefix_8a[] = {
     0x40190059, 0xa3190000, 0xf7000203, 0xa22e2900,
     0xf2200205, 0xa2ee1700, 0x46e50011
+    };
+static const uint32 vms73_idle_prefix_89[] = {
+    0xa22e2900, 0xf620021d, 0xa2ee1700, 0x46e50011
     };
 
 /* Inspect only the already fetched kernel page, regardless of load address. */
@@ -1031,8 +1034,11 @@ while (reason == 0) {
 
     case OP_BNE:                                        /* BNE */
         if (R[ra] != 0) {                               /* R != 0? */
-            if (ir == 0xf63fff8a && sim_idle_enab &&
-                mikasa_vms_idle_branch (inst_pc, vms73_idle_prefix, sizeof (vms73_idle_prefix)))
+            if (sim_idle_enab &&
+                ((ir == 0xf63fff8a && mikasa_vms_idle_branch (inst_pc,
+                    vms73_idle_prefix_8a, sizeof (vms73_idle_prefix_8a))) ||
+                 (ir == 0xf63fff89 && mikasa_vms_idle_branch (inst_pc,
+                    vms73_idle_prefix_89, sizeof (vms73_idle_prefix_89)))))
                 mikasa_idle (TRUE);
             PCQ_ENTRY;
             dsp = I_GETBDSP (ir);
