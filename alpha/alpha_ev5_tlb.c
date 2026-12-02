@@ -139,6 +139,25 @@ return va & ((cpu_model == ALPHA_MODEL_MIKASA_4_266) ?
     0x3FFFFFFFFULL : SP43_MASK);
 }
 
+static TLBENT *itlb_search (uint32 vpn);
+static TLBENT *dtlb_search (uint32 vpn);
+
+/* Keep mini-TLB hits inlineable in trans_i and trans_d. */
+
+TLBENT *itlb_lookup (uint32 vpn)
+{
+if (vpn == i_mini_tlb.tag)
+    return &i_mini_tlb;
+return itlb_search (vpn);
+}
+
+TLBENT *dtlb_lookup (uint32 vpn)
+{
+if (vpn == d_mini_tlb.tag)
+    return &d_mini_tlb;
+return dtlb_search (vpn);
+}
+
 t_uint64 trans_i (t_uint64 va)
 {
 uint32 va_sext = VA_GETSEXT (va);
@@ -188,9 +207,8 @@ if ((dtlb_spage & SPEN_43) && (VPN_GETSP43 (vpn) == 2)) {
 if ((dtlb_spage & SPEN_32) && (VPN_GETSP32 (vpn) == 0x1FFE)) {
     if (dtlb_cm != MODE_K) ABORT1 (va, EXC_ACV + MM_RW (acc));
     if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
-        (getenv ("MIKASA_TRACE_SP32_TRANSLATE") != NULL) &&
-        ((va >= 0xFFFFFFFF80814000ULL) &&
-        (va < 0xFFFFFFFF80814200ULL))) {
+        (va >= 0xFFFFFFFF80814000ULL) && (va < 0xFFFFFFFF80814200ULL) &&
+        (getenv ("MIKASA_TRACE_SP32_TRANSLATE") != NULL)) {
         fprintf (stderr,
             "MIKASA SP32 trans_d va=%llX acc=%X sp32_pa=%llX\n",
             (unsigned long long) va, acc,
@@ -295,11 +313,10 @@ return;
 
 /* TLB lookup */
 
-TLBENT *itlb_lookup (uint32 vpn)
+static TLBENT *itlb_search (uint32 vpn)
 {
 int32 p, hi, lo;
 
-if (vpn == i_mini_tlb.tag) return &i_mini_tlb;
 lo = 0;                                                 /* initial bounds */
 hi = ITLB_SIZE - 1;
 do {
@@ -325,11 +342,10 @@ while (lo <= hi);
 return NULL;
 }
 
-TLBENT *dtlb_lookup (uint32 vpn)
+static TLBENT *dtlb_search (uint32 vpn)
 {
 int32 p, hi, lo;
 
-if (vpn == d_mini_tlb.tag) return &d_mini_tlb;
 lo = 0;                                                 /* initial bounds */
 hi = DTLB_SIZE - 1;
 do {
@@ -416,9 +432,8 @@ for (i = 0; i < DTLB_SIZE; i++) {
         tlbp->pfn &= ~(uint32) tlbp->gh_mask;
         if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
             (mikasa_spt_tail_trace < 256) &&
-            (getenv ("MIKASA_TRACE_SPT_TLB") != NULL) &&
-            (VPN_GETSP32 (vpn) == 0x1FFE) &&
-            (vpn >= 0x3FFFFF00u)) {
+            (VPN_GETSP32 (vpn) == 0x1FFE) && (vpn >= 0x3FFFFF00u) &&
+            (getenv ("MIKASA_TRACE_SPT_TLB") != NULL)) {
             sim_printf (
                 "MIKASA SPT-TLB dtlb_load vpn=%X pte=%llX stored_pte=%X "
                 "pfn=%X asn=%X spage=%X cm=%u gh=%u mask=%X slot=%u\n",

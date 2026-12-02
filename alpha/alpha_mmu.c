@@ -71,8 +71,6 @@ extern void mikasa_sysboot_mirror_event_dispatch (t_uint64 va,
     t_uint64 pa, t_uint64 dat, uint32 size);
 extern void mikasa_sysboot_mirror_sp32_alias_write (t_uint64 va,
     t_uint64 raw_pa, t_uint64 pa, uint32 size);
-extern void mikasa_sysboot_sync_sp32_alias_read (t_uint64 va,
-    t_uint64 raw_pa, t_uint64 pa, uint32 size);
 extern t_bool mikasa_sysboot_redirect_pfnmap_data (t_uint64 va,
     t_uint64 *pa);
 extern t_bool mikasa_sysboot_redirect_system_data (t_uint64 va,
@@ -566,7 +564,8 @@ static void mikasa_sysboot_redirect_data (t_uint64 va, t_uint64 *pa)
 static uint32 mikasa_redirect_route_trace = 0;
 t_uint64 in_pa;
 
-if (cpu_model != ALPHA_MODEL_MIKASA_4_266)
+/* In reference boot all SYSBOOT data redirects are disabled. */
+if (cpu_model != ALPHA_MODEL_MIKASA_4_266 || mikasa_reference_boot_active)
     return;
 if (mikasa_phys_addr_is_platform_io (*pa))
     return;
@@ -902,29 +901,21 @@ trace_count++;
 t_uint64 ReadB (t_uint64 va)
 {
 t_uint64 pa;
-t_uint64 raw_pa;
 
 if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
 else pa = va;
-raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-    mikasa_sysboot_sync_sp32_alias_read (va, raw_pa, pa, sizeof (uint8));
 return ReadPB (pa);
 }
 
 t_uint64 ReadW (t_uint64 va)
 {
 t_uint64 pa;
-t_uint64 raw_pa;
 
 if (va & 1) ABORT1 (va, EXC_ALIGN);                     /* must be W aligned */
 if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
 else pa = va;
-raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-    mikasa_sysboot_sync_sp32_alias_read (va, raw_pa, pa, sizeof (uint16));
 return ReadPW (pa);
 }
 
@@ -980,8 +971,6 @@ if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
         (unsigned long long) R[29], (unsigned long long) R[30]);
     mikasa_execinit_acv_readl_trace++;
     }
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-    mikasa_sysboot_sync_sp32_alias_read (va, raw_pa, pa, sizeof (uint32));
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
     mikasa_sysboot_materialize_allocmap_pointer (va, pa, sizeof (uint32));
 if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
@@ -1211,9 +1200,6 @@ if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
 else pa = va;
 raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-    mikasa_sysboot_sync_sp32_alias_read (va, raw_pa, pa,
-        sizeof (t_uint64));
 dat = ReadPQ (pa);
 phys_dat = dat;
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
@@ -1447,31 +1433,22 @@ return dat;
 t_uint64 ReadAccL (t_uint64 va, uint32 acc)
 {
 t_uint64 pa;
-t_uint64 raw_pa;
 
 if (va & 3) ABORT1 (va, EXC_ALIGN);                     /* must be L aligned */
 if (dmapen) pa = trans_d (va, acc);                     /* mapping on? */
 else pa = va;
-raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-    mikasa_sysboot_sync_sp32_alias_read (va, raw_pa, pa, sizeof (uint32));
 return ReadPL (pa);
 }
 
 t_uint64 ReadAccQ (t_uint64 va, uint32 acc)
 {
 t_uint64 pa;
-t_uint64 raw_pa;
 
 if (va & 7) ABORT1 (va, EXC_ALIGN);                     /* must be Q aligned */
 if (dmapen) pa = trans_d (va, acc);                     /* mapping on? */
 else pa = va;
-raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-    mikasa_sysboot_sync_sp32_alias_read (va, raw_pa, pa,
-        sizeof (t_uint64));
 return ReadPQ (pa);
 }
 

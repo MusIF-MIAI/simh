@@ -1909,7 +1909,7 @@ static const uint32 mikasa_ast_pri[16] = {
     MODE_U, MODE_K, MODE_E, MODE_K, MODE_S, MODE_K, MODE_E, MODE_K
     };
 static t_bool mikasa_reference_boot_requested = FALSE;
-static t_bool mikasa_reference_boot_active = FALSE;
+t_bool mikasa_reference_boot_active = FALSE;
 static t_bool mikasa_srm_bootstrap_pal = FALSE;
 static t_bool mikasa_srm_os_handoff = FALSE;
 static MIKASA_BOOT_STATE mikasa_boot_state = MIKASA_BOOT_STATE_IDLE;
@@ -5994,34 +5994,59 @@ if (op & MIKASA_NCR_BM_INDIRECT)
 return TRUE;
 }
 
+/* APECS window boundaries are MiB-aligned. Within an 8 KiB PCI page
+   both direct and scatter/gather mappings are contiguous. Translate again
+   at the boundary, including after a wrap of the 32-bit bus address. */
+static uint32 mikasa_ncr_dma_span (uint32 addr, uint32 len, t_uint64 *pa)
+{
+uint32 chunk = MIKASA_PAGE_SIZE - (addr & VA_M_OFF);
+
+if (!mikasa_pci_dma_addr_to_pa (addr, pa))
+    return 0;
+if (chunk > len)
+    chunk = len;
+if (chunk > MEMSIZE - *pa)
+    chunk = (uint32) (MEMSIZE - *pa);
+return chunk;
+}
+
 static t_bool mikasa_ncr_read_dma_buf (uint32 addr, uint8 *buf, uint32 len)
 {
-uint32 i;
-
-for (i = 0; i < len; i++)
-    if (!mikasa_pci_dma_read_byte (addr + i, &buf[i]))
+while (len) {
+    t_uint64 pa;
+    uint32 i, chunk = mikasa_ncr_dma_span (addr, len, &pa);
+    if (!chunk)
         return FALSE;
+    if (sim_end)
+        memcpy (buf, (const uint8 *) M + pa, chunk);
+    else {
+        for (i = 0; i < chunk; ++i)
+            buf[i] = mikasa_read_phys_byte (pa + i);
+        }
+    addr += chunk;
+    buf += chunk;
+    len -= chunk;
+    }
 return TRUE;
 }
 
+/* A NULL source zero-fills the transfer. Keep the physical write probes
+   active and commit each mapped prefix before reporting a DMA fault. */
 static t_bool mikasa_ncr_write_dma_buf (uint32 addr, const uint8 *buf,
     uint32 len)
 {
-uint32 i;
-
-for (i = 0; i < len; i++)
-    if (!mikasa_pci_dma_write_byte (addr + i, buf[i]))
+while (len) {
+    t_uint64 pa;
+    uint32 i, chunk = mikasa_ncr_dma_span (addr, len, &pa);
+    if (!chunk)
         return FALSE;
-return TRUE;
-}
-
-static t_bool mikasa_ncr_write_dma_zero (uint32 addr, uint32 len)
-{
-uint32 i;
-
-for (i = 0; i < len; i++)
-    if (!mikasa_pci_dma_write_byte (addr + i, 0))
-        return FALSE;
+    for (i = 0; i < chunk; ++i)
+        mikasa_write_phys_byte (pa + i, buf ? buf[i] : 0);
+    if (buf)
+        buf += chunk;
+    addr += chunk;
+    len -= chunk;
+    }
 return TRUE;
 }
 
@@ -6421,7 +6446,7 @@ static t_bool mikasa_ncr_write_dma_list_zero (
 uint32 i;
 
 for (i = 0; i < list->count; i++)
-    if (!mikasa_ncr_write_dma_zero (list->seg[i].addr, list->seg[i].count))
+    if (!mikasa_ncr_write_dma_buf (list->seg[i].addr, NULL, list->seg[i].count))
         return FALSE;
 if (list->bytes != 0)
     mikasa_ncr_set_sfbr (0);
@@ -21816,21 +21841,6 @@ if ((trace_count < 128) && sim_deb &&
 return;
 }
 
-void mikasa_sysboot_sync_sp32_alias_read (t_uint64 va, t_uint64 raw_pa,
-    t_uint64 pa, uint32 size)
-{
-/*
- * A guest read from a VA mapped by a real PTE must not import bytes from the
- * 32-bit superpage alias.  That alias can contain stale bootstrap data for the
- * same low PA value; copying it on read corrupts mapped image/runtime state.
- */
-(void) va;
-(void) raw_pa;
-(void) pa;
-(void) size;
-return;
-}
-
 static t_bool mikasa_sysboot_live_sp32_alias_va (t_uint64 map_va,
     t_uint64 pa)
 {
@@ -24052,8 +24062,6 @@ if (val == NULL)
     return FALSE;
 if (mikasa_debug_boot_va_to_pa (va, &pa) &&
     ADDR_IS_MEM (pa + sizeof (uint32) - 1)) {
-    mikasa_sysboot_sync_sp32_alias_read (va, va & SP32_MASK, pa,
-        sizeof (uint32));
     *val = ReadPL (pa);
     return TRUE;
     }
@@ -24071,8 +24079,6 @@ t_uint64 pa;
 if (val == NULL)
     return FALSE;
 if (mikasa_debug_boot_va_to_pa (va, &pa) && ADDR_IS_MEM (pa)) {
-    mikasa_sysboot_sync_sp32_alias_read (va, va & SP32_MASK, pa,
-        sizeof (uint8));
     *val = (uint8) ReadPB (pa);
     return TRUE;
     }
@@ -24108,8 +24114,6 @@ if (val == NULL)
     return FALSE;
 if (mikasa_debug_boot_va_to_pa (va, &pa) &&
     ADDR_IS_MEM (pa + sizeof (t_uint64) - 1)) {
-    mikasa_sysboot_sync_sp32_alias_read (va, va & SP32_MASK, pa,
-        sizeof (t_uint64));
     *val = ReadPQ (pa);
     return TRUE;
     }
@@ -52467,9 +52471,9 @@ if ((VA_GETSEXT (map_va) != VA_M_SEXT) ||
     (VPN_GETSP32 (VA_GETVPN (map_va)) != MIKASA_VMS_SYSVA_SP32))
     return FALSE;
 trace = (trace_count < 128) &&
-    (getenv ("MIKASA_TRACE_SP32_TRANSLATE") != NULL) &&
     (map_va >= 0xFFFFFFFF80814000ULL) &&
-    (map_va < 0xFFFFFFFF80814200ULL);
+    (map_va < 0xFFFFFFFF80814200ULL) &&
+    (getenv ("MIKASA_TRACE_SP32_TRANSLATE") != NULL);
 if (trace) {
     sim_printf ("MIKASA SP32 helper entry pc=%llX va=%llX map=%llX "
         "base_va=%llX obs=%llX base_pa=%llX bytes=%llX sp32_pa=%llX\n",

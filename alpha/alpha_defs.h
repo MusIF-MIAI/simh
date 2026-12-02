@@ -107,6 +107,7 @@ typedef struct {
 
 #define MIKASA_CLOCK_TMR 0
 void mikasa_idle (t_bool respect_ipl);
+extern t_bool mikasa_reference_boot_active;
 void mikasa_refresh_trace_flags (void);
 const ALPHA_CPU_PROFILE *alpha_cpu_get_profile (void);
 
