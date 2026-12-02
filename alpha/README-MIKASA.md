@@ -23,8 +23,10 @@ a SYSTEM password and answer the cluster and software questions for your site.
 
 When installation completes, shut down the standalone environment with option
 **8**. At the SIMH `sim>` prompt, `BOOT CPU` returns to SRM. Enter
-`BOOT DKA0` to start the installed system and let AUTOGEN finish. Use the
-same disk and its adjacent `.rtc` file on subsequent starts.
+`BOOT DKA0` to start the installed system. Its first startup runs AUTOGEN
+and requests a reboot. If SIMH stops at `sim>` again, repeat `BOOT CPU`
+and `BOOT DKA0`. After `SYSTEM job terminated`, press Return for the console
+login. Use the same disk and its adjacent `.rtc` file on subsequent starts.
 
 ## Reproducing the FERMI boot
 

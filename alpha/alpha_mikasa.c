@@ -47454,11 +47454,21 @@ return SCPE_OK;
 
 t_stat mikasa_boot_rom (int32 unitno)
 {
+t_uint64 i;
+
 if (unitno != 0)
     return SCPE_ARG;
 if (!mikasa_rom_loaded)
     return sim_messagef (SCPE_UNATT,
         "MIKASA: ROM not loaded; use SET MIKASA ROM=<path>\n");
+if (mikasa_rom_fetch_pa >= MEMSIZE ||
+    mikasa_rom_fetch_size > MEMSIZE - mikasa_rom_fetch_pa)
+    return SCPE_NXM;
+/* SROM copies the console image to RAM before transferring control to it.
+   OpenVMS can reuse these pages. Restore both the code and the data that
+   the SRM relocator reads through ordinary physical loads. */
+for (i = 0; i < mikasa_rom_fetch_size; i++)
+    WritePB (mikasa_rom_fetch_pa + i, mikasa_rom_fetch_buf[i]);
 mikasa_direct_apb = FALSE;
 mikasa_reference_boot_active = mikasa_reference_boot_requested;
 mikasa_prepare_rom_cpu (mikasa_rom_pc, mikasa_rom_palbase);
