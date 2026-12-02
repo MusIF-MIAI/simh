@@ -22,7 +22,7 @@ To release host CPU while the guest is idle, add `SET CPU IDLE` before
 `BOOT CPU` in the local profile. At the SIMH prompt, `SHOW CPU IDLE`
 reports the setting and `SHOW CLOCKS` reports accumulated idle time.
 `SET CPU NOIDLE` restores the default. Mikasa recognizes PAL WTINT and the
-OpenVMS Alpha V6.2 scheduler idle loop after timer calibration. A guest
+OpenVMS Alpha V6.2 and V7.3 scheduler idle loops after timer calibration. A guest
 with runnable background processes can keep a host core busy at the DCL prompt.
 
 The debug and writable profiles select `SET MIKASA REFERENCEBOOT` before

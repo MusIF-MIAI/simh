@@ -470,27 +470,31 @@ if (sim_idle_enab && !sim_step && !pal_eval_intr (respect_ipl)) {
     }
 }
 
-/* OpenVMS Alpha V6.2 SCH$IDLE checks the idle CPU mask, calls the idle
-   hook and branches back to poll for work. Match the return from that hook
-   and the instructions on the already fetched kernel page, at any base. */
-static t_bool mikasa_vms_idle_branch (t_uint64 pc)
-{
-static const uint32 prefix[] = {
+/* SCH$IDLE on V6.2 calls the idle hook before branching back. On V7.3
+   the taken BNE after the idle mask test goes straight back to polling. */
+static const uint32 vms62_idle_prefix[] = {
     0xa2ee1750, 0x47ff0419, 0x46e50011, 0xe6200031,
     0xa74d0048, 0xa76d0050, 0x6b5a4000
     };
+static const uint32 vms73_idle_prefix[] = {
+    0x40190059, 0xa3190000, 0xf7000203, 0xa22e2900,
+    0xf2200205, 0xa2ee1700, 0x46e50011
+    };
+
+/* Inspect only the already fetched kernel page, regardless of load address. */
+static t_bool mikasa_vms_idle_branch (t_uint64 pc, const uint32 *prefix, size_t bytes)
+{
 t_uint64 pa;
 size_t i;
 
 if (cpu_model != ALPHA_PLATFORM_MIKASA || pal_type != PAL_VMS || pal_mode ||
-    itlb_cm != MODE_K || R[26] != pc || R[5] != 1 ||
-    VA_GETOFF (pc) < sizeof (prefix))
+    itlb_cm != MODE_K || R[5] != 1 || VA_GETOFF (pc) < bytes)
     return FALSE;
 pa = trans_i (pc);
 if (!ADDR_IS_MEM (pa))
     return FALSE;
-for (i = 0; i < sizeof (prefix) / sizeof (prefix[0]); ++i)
-    if (ReadPL (pa - sizeof (prefix) + i * 4) != prefix[i])
+for (i = 0; i < bytes / sizeof (prefix[0]); ++i)
+    if (ReadPL (pa - bytes + i * 4) != prefix[i])
         return FALSE;
 return TRUE;
 }
@@ -922,7 +926,8 @@ while (reason == 0) {
 
     case OP_BR:                                         /* BR, BSR */
     case OP_BSR:
-        if (ir == 0xc3ffff78 && sim_idle_enab && mikasa_vms_idle_branch (inst_pc))
+        if (ir == 0xc3ffff78 && sim_idle_enab && R[26] == inst_pc &&
+            mikasa_vms_idle_branch (inst_pc, vms62_idle_prefix, sizeof (vms62_idle_prefix)))
             mikasa_idle (TRUE);  /* Only deliverable interrupts wake SCH$IDLE. */
         PCQ_ENTRY;
         if (ra != 31) R[ra] = PC & ~((t_uint64) 3);     /* save PC */
@@ -1026,6 +1031,9 @@ while (reason == 0) {
 
     case OP_BNE:                                        /* BNE */
         if (R[ra] != 0) {                               /* R != 0? */
+            if (ir == 0xf63fff8a && sim_idle_enab &&
+                mikasa_vms_idle_branch (inst_pc, vms73_idle_prefix, sizeof (vms73_idle_prefix)))
+                mikasa_idle (TRUE);
             PCQ_ENTRY;
             dsp = I_GETBDSP (ir);
             PC = (PC + (SEXT_BDSP (dsp) << 2)) & M64;

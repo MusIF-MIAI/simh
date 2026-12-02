@@ -9,9 +9,8 @@ WTINT = """dep -l 1000 3e
 dep -l 1004 c3fffffe
 dep PC 1000"""
 
-# Enter VMS PAL via SWPPAL, map one instruction page, and run a relocated
-# SCH$IDLE tail with a populated idle mask and a hook that simply returns.
-SCHEDULER = """dep mikasa PALDAPB 1
+# Enter VMS PAL via SWPPAL and map one instruction page.
+VMS_SETUP = """dep mikasa PALDAPB 1
 dep -l 800 a
 dep R17 1200
 dep R18 4000
@@ -21,7 +20,10 @@ dep tlb IMINI[0] 0
 dep tlb IMINI[2] 0
 dep tlb IMINI[3] ffff
 dep cpu DMAPEN 0
-dep -l 1000 c3e0007f
+"""
+
+# V6.2 returns from the idle hook before branching back.
+SCHEDULER62 = VMS_SETUP + """dep -l 1000 c3e0007f
 dep -l 1100 6bfa8001
 dep -l 1200 a2ee1750
 dep -l 1204 47ff0419
@@ -34,6 +36,25 @@ dep -l 121c c3ffff78
 dep -l 1750 1
 dep -q 48 1100
 dep R5 1
+dep PC 1000"""
+
+# V7.3 branches back when the idle mask at 1700 contains this CPU. Both
+# paths loop here so the untaken BNE can also be exercised under load.
+SCHEDULER73 = VMS_SETUP + """dep -l 1000 47ff0400
+dep -l 1004 47ff0419
+dep -l 1008 c3e0006b
+dep -l 11b8 40190059
+dep -l 11bc a3190000
+dep -l 11c0 f7000203
+dep -l 11c4 a22e2900
+dep -l 11c8 f2200205
+dep -l 11cc a2ee1700
+dep -l 11d0 46e50011
+dep -l 11d4 f63fff8a
+dep -l 11d8 c3ffff89
+dep -l 1700 1
+dep R5 1
+dep R14 0
 dep PC 1000"""
 
 
@@ -101,9 +122,13 @@ exit 0
 if __name__ == "__main__":
     assert run("idle", WTINT)
     assert not run("noidle", WTINT)
-    assert run("idle", SCHEDULER)
-    assert run("idle", SCHEDULER + "\n" + MASKED_INTERRUPT, CHECK_DELIVERY)
+    for scheduler in (SCHEDULER62, SCHEDULER73):
+        assert run("idle", scheduler)
+        assert not run("noidle", scheduler)
+        assert run("idle", scheduler + "\n" + MASKED_INTERRUPT, CHECK_DELIVERY)
+    assert not run("idle", SCHEDULER73.replace("dep -l 1700 1", "dep -l 1700 0"))
+    assert not run("idle", SCHEDULER73.replace("a22e2900", "a22e2904"))
     # Changing the destination of a discarded register move preserves the
     # loop behavior but invalidates its scheduler signature.
-    assert not run("idle", SCHEDULER.replace("47ff0419", "47ff0418"))
+    assert not run("idle", SCHEDULER62.replace("47ff0419", "47ff0418"))
     print("PASS Mikasa WTINT, scheduler idle signature, timer and busy loop")
