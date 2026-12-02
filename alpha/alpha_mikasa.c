@@ -247,6 +247,7 @@ return enabled != 0;
 #define MIKASA_BOOT_PCBB_PA         (MIKASA_IMPURE_PA + 0x600)
 #define MIKASA_PAGE_SIZE            8192
 #define MIKASA_DKA_UNITS            4
+#define MIKASA_DKA_UNIT_STRIDE      100     /* SRM unit = 100 * target + LUN */
 #define MIKASA_DKA_BLOCK_SIZE       512
 #define MIKASA_BOOT_PAGELET_SHIFT   9
 #define MIKASA_BOOT_PAGELET_SIZE    (1u << MIKASA_BOOT_PAGELET_SHIFT)
@@ -1570,7 +1571,7 @@ extern t_uint64 ev5_ivptbr;
 extern t_uint64 ev5_mvptbr;
 extern UNIT dka_unit[];
 extern uint32 dka_osflags;
-extern SCSI_DEV dka_scsi_dev;
+extern SCSI_DEV *dka_scsi_type (UNIT *uptr);
 
 typedef struct {
     uint8 sfbr;
@@ -1607,6 +1608,10 @@ typedef struct {
 typedef struct {
     t_bool active;
     t_bool status_pending;
+    t_bool media_pending;
+    uint8 cdb[16];
+    uint32 cdb_len;
+    uint32 cmd_next_dsp;
     uint32 dsp;
     uint32 dsa;
     uint32 target;
@@ -1985,7 +1990,7 @@ return *cache != 0;
 }
 
 t_stat mikasa_reset (DEVICE *dptr);
-t_stat mikasa_boot_prepare (CONST char *bootdev, uint32 osflags,
+t_stat mikasa_boot_prepare (uint32 target, uint32 osflags,
     t_uint64 image_bytes);
 t_stat mikasa_set_rom (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat mikasa_set_rom_payload (UNIT *uptr, int32 val, CONST char *cptr,
@@ -2684,7 +2689,7 @@ static void mikasa_set_boot_reserved_size (void);
 static void mikasa_write_console_crb (t_uint64 hwrpb_pa);
 static void mikasa_write_swrpb_system_root (t_uint64 swrpb_pa);
 static void mikasa_repair_hwrpb_after_clear (const char *reason);
-static void mikasa_set_boot_env (CONST char *bootdev, uint32 osflags);
+static void mikasa_set_boot_env (uint32 target, uint32 osflags);
 static void mikasa_set_boot_root_osflags (uint32 root, uint32 osflags);
 static t_uint64 mikasa_callback_status (t_uint64 status, t_uint64 count);
 static const char *mikasa_get_env_value (uint32 env);
@@ -2791,7 +2796,8 @@ static t_uint64 mikasa_sparse_read (t_uint64 pa, uint32 lnt);
 static void mikasa_sparse_write (t_uint64 pa, t_uint64 val, uint32 lnt);
 
 static char mikasa_auto_action[] = "BOOT";
-static char mikasa_booted_dev[64] = "SCSI 0 6 0 0 0 0 0";
+static uint32 mikasa_boot_disk = 0;
+static char mikasa_booted_dev[MIKASA_SRM_EV_MAX + 1] = "SCSI 0 6 0 0 0 0 0";
 static char mikasa_boot_osflags[MIKASA_SRM_EV_MAX + 1] = "0,0";
 static char mikasa_booted_osflags[MIKASA_SRM_EV_MAX + 1] = "0,0";
 static char mikasa_boot_file[64] = "SYS0.SYSCOMMON.SYSEXE.SYSBOOT.EXE";
@@ -6094,6 +6100,12 @@ else {
 return;
 }
 
+static t_bool mikasa_ncr_target_present (uint32 target)
+{
+return target < MIKASA_DKA_UNITS && ((dka_unit[target].flags & UNIT_ATT) ||
+    dka_scsi_type (&dka_unit[target])->removeable);
+}
+
 static void mikasa_ncr_write_scntl0 (uint8 val)
 {
 uint8 old = mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL0];
@@ -6117,8 +6129,7 @@ if ((newval & MIKASA_NCR_SCNTL0_START) &&
         mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] &= ~MIKASA_NCR_SOCL_ATN;
         }
     mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL0] &= ~MIKASA_NCR_SCNTL0_START;
-    if ((target < MIKASA_DKA_UNITS) &&
-        ((dka_unit[target].flags & UNIT_ATT) != 0)) {
+    if (mikasa_ncr_target_present (target)) {
         mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL2] |= MIKASA_NCR_SCNTL2_SDU;
         mikasa_ncr_set_connected (TRUE);
         mikasa_ncr_set_sip (MIKASA_NCR_SIST0_CMP, 0);
@@ -7228,6 +7239,8 @@ return MIKASA_NCR_DSPS_OK;
 
 static void mikasa_ncr_clear_transaction (void)
 {
+if (mikasa_ncr_transaction.media_pending)
+    sim_cancel (&dka_unit[mikasa_ncr_transaction.target]);
 memset (&mikasa_ncr_transaction, 0, sizeof (mikasa_ncr_transaction));
 return;
 }
@@ -7401,6 +7414,7 @@ switch (cdb[0]) {
     case 0x37:                                      /* READ DEFECT DATA */
     case 0x3C:                                      /* READ BUFFER */
     case 0x3E:                                      /* READ LONG */
+    case 0x43:                                      /* READ TOC */
     case 0x4D:                                      /* LOG SENSE */
     case 0x5A:                                      /* MODE SENSE(10) */
     case 0x88:                                      /* READ(16) */
@@ -7518,6 +7532,28 @@ uint32 heads = 16;
 uint32 sectors = 45;
 uint32 cylinders = 0;
 
+if (dka_scsi_type (uptr)->devtype == SCSI_CDROM) {
+    switch (page_code) {
+        case 0x01:                                  /* CD-ROM read error recovery */
+            if (max < 8)
+                return 0;
+            buf[0] = page_code;
+            buf[1] = 6;
+            return 8;
+        case 0x0D:                                  /* CD-ROM device parameters */
+            if (max < 8)
+                return 0;
+            buf[0] = page_code;
+            buf[1] = 6;
+            if (!changeable) {
+                buf[5] = 60;                        /* seconds per minute */
+                buf[7] = 75;                        /* frames per second */
+                }
+            return 8;
+        case 0x03: case 0x04: case 0x08:
+            return 0;
+        }
+    }
 if ((uptr->capac != 0) && (heads * sectors != 0))
     cylinders = ((uint32) uptr->capac) / (heads * sectors);
 switch (page_code) {
@@ -7603,6 +7639,8 @@ if (page_code == 0x3F) {
         max - off);
     off += mikasa_ncr_mode_page (unit, 0x0A, changeable, buf + off,
         max - off);
+    off += mikasa_ncr_mode_page (unit, 0x0D, changeable, buf + off,
+        max - off);
     return off;
     }
 return mikasa_ncr_mode_page (unit, page_code, changeable, buf, max);
@@ -7624,10 +7662,14 @@ uint32 total;
 uint32 blocks;
 
 memset (buf, 0, capacity);
-if (uptr->flags & UNIT_RO)
+if (dka_scsi_type (uptr)->devtype == SCSI_CDROM)
+    buf[ten ? 2 : 1] = (uptr->flags & UNIT_ATT) ? 0x01 : 0; /* 120 mm data CD */
+if (dka_scsi_type (uptr)->devtype == SCSI_CDROM || (uptr->flags & UNIT_RO))
     buf[ten ? 3 : 2] = 0x80;
 if (desc != 0) {
     blocks = (uptr->capac > 0xFFFFFFu) ? 0xFFFFFFu : (uint32) uptr->capac;
+    if (!(uptr->flags & UNIT_ATT))
+        blocks = 0;
     if (ten)
         mikasa_ncr_write_be16 (&buf[6], desc);
     else
@@ -7650,6 +7692,53 @@ else
 *status = 0;
 mikasa_ncr_clear_sense (unit);
 return (alloc < total) ? alloc : total;
+}
+
+/* The attached image contains user data for a single Mode 1 track. */
+static uint32 mikasa_ncr_prepare_read_toc (uint32 unit, const uint8 *cdb,
+    uint8 *buf, uint8 *status)
+{
+UNIT *uptr = &dka_unit[unit];
+uint32 off = 4;
+uint32 track = cdb[6];
+uint32 addr, frames;
+uint32 alloc = mikasa_ncr_alloc_len10 (cdb);
+
+*status = 2;
+if (dka_scsi_type (uptr)->devtype != SCSI_CDROM) {
+    mikasa_ncr_set_sense (unit, 0x05, 0x20, 0);
+    return 0;
+    }
+if (!(uptr->flags & UNIT_ATT)) {
+    mikasa_ncr_set_sense (unit, 0x02, 0x3A, 0);
+    return 0;
+    }
+if ((cdb[2] & 0x0F) || (cdb[9] & 0xC0) || (track > 1 && track != 0xAA)) {
+    mikasa_ncr_set_sense (unit, 0x05, 0x24, 0);
+    return 0;
+    }
+memset (buf, 0, 20);
+buf[2] = buf[3] = 1;
+for (track = (track == 0xAA) ? 0xAA : 1; ; track = 0xAA) {
+    buf[off + 1] = 0x14;                       /* position, data track */
+    buf[off + 2] = (uint8) track;
+    addr = (track == 1) ? 0 : (uint32) uptr->capac;
+    if (cdb[1] & 2) {                         /* absolute minute/second/frame */
+        frames = addr / (2048 / MIKASA_DKA_BLOCK_SIZE) + 150;
+        buf[off + 5] = frames / (60 * 75);
+        buf[off + 6] = (frames / 75) % 60;
+        buf[off + 7] = frames % 75;
+        }
+    else
+        mikasa_ncr_write_be32 (&buf[off + 4], addr);
+    off += 8;
+    if (track == 0xAA)
+        break;
+    }
+mikasa_ncr_write_be16 (buf, off - 2);
+mikasa_ncr_clear_sense (unit);
+*status = 0;
+return (alloc < off) ? alloc : off;
 }
 
 static t_bool mikasa_ncr_scsi_read_format_capacities (uint32 unit,
@@ -7698,6 +7787,7 @@ const char *id;
 char serial[16];
 
 memset (buf, 0, sizeof (buf));
+buf[0] = dka_scsi_type (&dka_unit[unit])->devtype;
 buf[1] = (uint8) page;
 (void) snprintf (serial, sizeof (serial), "MIKASA-DKA%u", unit * 100);
 switch (page) {
@@ -7748,10 +7838,8 @@ r = scsi_init (&mikasa_ncr_scsi_bus, MIKASA_NCR_SCSI_MAXFR);
 if (r != SCPE_OK)
     return r;
 scsi_reset (&mikasa_ncr_scsi_bus);
-for (i = 0; i < MIKASA_DKA_UNITS; i++) {
+for (i = 0; i < MIKASA_DKA_UNITS; i++)
     scsi_add_unit (&mikasa_ncr_scsi_bus, i, &dka_unit[i]);
-    scsi_set_unit (&mikasa_ncr_scsi_bus, &dka_unit[i], &dka_scsi_dev);
-    }
 return SCPE_OK;
 }
 
@@ -7858,6 +7946,7 @@ static t_bool mikasa_ncr_scsi_cmd (uint32 unit, const uint8 *cdb,
 {
 uint8 buf[MIKASA_IO_BUFSIZE];
 UNIT *uptr = &dka_unit[unit];
+const SCSI_DEV *dev = dka_scsi_type (uptr);
 uint32 len = 0;
 uint32 xfer_len = 0;
 uint32 lbn;
@@ -7871,6 +7960,21 @@ if (!mikasa_ncr_scsi_cmd_sim_scsi (unit, cdb, data, status, &handled))
     return FALSE;
 if (handled)
     return TRUE;
+if (dev->devtype == SCSI_CDROM) {
+    if (!(uptr->flags & UNIT_ATT) && cdb[0] != 0x03 && cdb[0] != 0x12) {
+        mikasa_ncr_set_sense (unit, 0x02, 0x3A, 0); /* medium not present */
+        *status = 2;
+        return TRUE;
+        }
+    switch (cdb[0]) {
+        case 0x04: case 0x07:                        /* format, reassign */
+        case 0x0A: case 0x2A: case 0x2E: case 0x3F: /* media writes */
+        case 0x8A: case 0x8E: case 0xAA: case 0xAE:
+            mikasa_ncr_set_sense (unit, 0x07, 0x27, 0);
+            *status = 2;
+            return TRUE;
+        }
+    }
 switch (cdb[0]) {
     case 0x00:                                              /* TEST UNIT READY */
         mikasa_ncr_clear_sense (unit);
@@ -7915,12 +8019,13 @@ switch (cdb[0]) {
     case 0x12:                                              /* INQUIRY */
         if (cdb[1] & 1)
             return mikasa_ncr_scsi_inquiry_vpd (unit, cdb, data, status);
-        buf[2] = 2;
+        buf[0] = dev->devtype;
+        buf[1] = dev->removeable ? 0x80 : 0;
+        buf[2] = dev->scsiver;
         buf[3] = 2;
         buf[4] = 31;
-        memcpy (&buf[8], "DEC     ", 8);
-        memcpy (&buf[16], "RZ58     (C) DEC", 16);
-        memcpy (&buf[32], "2000", 4);
+        snprintf ((char *)&buf[8], 29, "%-8.8s%-16.16s%-4.4s",
+            dev->manufacturer, dev->product, dev->rev);
         len = mikasa_ncr_min3 (data->bytes, cdb[4],
             5 + (uint32) buf[4]);
         xfer_len = (data->bytes < cdb[4]) ? data->bytes : cdb[4];
@@ -8189,103 +8294,32 @@ for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
 return FALSE;
 }
 
-static t_bool mikasa_ncr_run_script (uint32 dsp)
+static t_bool mikasa_ncr_transfer_command (uint32 dsp, uint32 cmd_next_dsp,
+    const uint8 *cdb, uint32 cmd_count)
 {
-uint32 dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
-uint32 cmd_count;
-uint32 cmd_move_count;
-uint32 cmd_addr;
-uint32 cmd_next_dsp;
+uint32 target = mikasa_ncr_transaction.target;
+uint32 dsa = mikasa_ncr_transaction.dsa;
 uint32 data_phase = MIKASA_NCR_PHASE_DAT_IN;
-uint32 target;
-uint32 i;
 uint32 data_next_dsp = 0;
 MIKASA_NCR_DMA_LIST data;
-MIKASA_NCR_SCRIPT_SCAN cmd_scan;
+uint32 i;
 t_bool has_data;
-t_bool mode_sense;
-uint8 mode_reply[256];
+t_bool prepared_reply;
+uint8 reply[256];
 uint32 byte_limit;
-uint8 cdb[16];
 uint8 status;
 
-/* Execute the prefix once. Register operations and DMA copies are visible
-   even when the script stops at an interrupt or WAIT before selecting. */
-if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_SCRIPT_NO_PHASE, TRUE,
-    TRUE, 0, &cmd_scan)) {
-    mikasa_ncr_clear_transaction ();
-    return FALSE;
-    }
-if (!cmd_scan.selected) {
-    mikasa_ncr_clear_transaction ();
-    if (cmd_scan.any_int_valid) {
-        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
-        return TRUE;
-        }
-    return mikasa_ncr_wait_reselect ||
-        (mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] & MIKASA_NCR_ISTAT_DIP);
-    }
-target = cmd_scan.target;
-/* The executed prefix may have installed a new descriptor table. */
-dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
-if ((target >= MIKASA_DKA_UNITS) || ((dka_unit[target].flags & UNIT_ATT) == 0)) {
-    sim_debug (MIKASA_DBG_PCI, &mikasa_dev,
-        "NCR target %u select timeout\n", target);
-    mikasa_ncr_disc_track_timeout (target);
-    mikasa_ncr_debug_state ("select-timeout");
-    mikasa_ncr_clear_transaction ();
-    mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL2] &= ~MIKASA_NCR_SCNTL2_SDU;
-    mikasa_ncr_set_connected (FALSE);
-    mikasa_ncr_set_sip (MIKASA_NCR_SIST0_UDC, MIKASA_NCR_SIST1_STO);
-    return TRUE;
-    }
-dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSP);
-mikasa_ncr_begin_transaction (dsp, dsa, target);
-mikasa_ncr_set_connected (TRUE);
-mikasa_ncr_set_sip (MIKASA_NCR_SIST0_CMP, 0);
-if (!mikasa_ncr_do_msg_out (&dsp, dsa)) {
-    mikasa_ncr_clear_transaction ();
-    mikasa_ncr_set_connected (FALSE);
-    return FALSE;
-    }
-if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_PHASE_CMD, TRUE, FALSE,
-    0, &cmd_scan)) {
-    mikasa_ncr_clear_transaction ();
-    mikasa_ncr_set_connected (FALSE);
-    return FALSE;
-    }
-if (!cmd_scan.moves.count) {
-    if (cmd_scan.any_int_valid) {
-        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
-        return TRUE;
-        }
-    mikasa_ncr_clear_transaction ();
-    mikasa_ncr_set_connected (FALSE);
-    return FALSE;
-    }
-cmd_next_dsp = cmd_scan.phase_next_dsp;
-cmd_addr = cmd_scan.moves.seg[0].addr;
-cmd_count = cmd_scan.moves.seg[0].count;
-cmd_move_count = cmd_count;
-if (cmd_count > sizeof (cdb))
-    cmd_count = sizeof (cdb);
-memset (cdb, 0, sizeof (cdb));
-if (!mikasa_ncr_read_dma_buf (cmd_addr, cdb, cmd_count)) {
-    mikasa_ncr_clear_transaction ();
-    mikasa_ncr_set_connected (FALSE);
-    return FALSE;
-    }
-if (cmd_count != 0)
-    mikasa_ncr_set_output_latch (cdb[0]);
-mikasa_ncr_finish_move (cmd_scan.moves.seg[0].op,
-    cmd_addr, cmd_move_count, cmd_count);
 has_data = mikasa_ncr_cmd_data_phase (cdb, &data_phase);
-mode_sense = !mikasa_ncr_transaction.lun && (cdb[0] == 0x1A || cdb[0] == 0x5A);
+prepared_reply = !mikasa_ncr_transaction.lun &&
+    (cdb[0] == 0x1A || cdb[0] == 0x5A || cdb[0] == 0x43);
 if (mikasa_ncr_transfer_limit (cdb, &byte_limit) && !byte_limit)
     has_data = FALSE;
-if (mode_sense) {
-    byte_limit = mikasa_ncr_prepare_mode_sense (target, cdb, mode_reply,
-        sizeof (mode_reply), &status);
+if (prepared_reply) {
+    if (cdb[0] == 0x43)
+        byte_limit = mikasa_ncr_prepare_read_toc (target, cdb, reply, &status);
+    else
+        byte_limit = mikasa_ncr_prepare_mode_sense (target, cdb, reply,
+            sizeof (reply), &status);
     has_data = byte_limit != 0;
     }
 mikasa_ncr_dma_list_init (&data);
@@ -8311,8 +8345,8 @@ if (mikasa_ncr_transaction.lun != 0) {
         (void) mikasa_ncr_write_dma_list_zero (&data);
         }
     }
-else if (mode_sense) {
-    if (has_data && !mikasa_ncr_write_scsi_data (&data, mode_reply,
+else if (prepared_reply) {
+    if (has_data && !mikasa_ncr_write_scsi_data (&data, reply,
         (byte_limit < data.bytes) ? byte_limit : data.bytes))
         return FALSE;
     }
@@ -8371,6 +8405,149 @@ else {
 return TRUE;
 }
 
+/* A selected target takes time to make its media data available. Use a
+   bounded service interval in simulated instructions, with a longer interval
+   for optical media. Identification and controller commands stay immediate. */
+static t_bool mikasa_ncr_media_transfer (const uint8 *cdb)
+{
+switch (cdb[0]) {
+    case 0x08: case 0x0A:                       /* READ/WRITE(6) */
+        return TRUE;                            /* length zero means 256 */
+    case 0x28: case 0x2A: case 0x2E:            /* READ/WRITE/WRITE VERIFY(10) */
+        return cdb[7] || cdb[8];
+    case 0xA8: case 0xAA: case 0xAE:            /* 12-byte commands */
+        return mikasa_ncr_cdb_be32 (cdb, 6) != 0;
+    case 0x88: case 0x8A: case 0x8E:            /* 16-byte commands */
+        return mikasa_ncr_cdb_be32 (cdb, 10) != 0;
+    default:
+        return FALSE;
+    }
+}
+
+t_stat mikasa_ncr_media_svc (UNIT *uptr)
+{
+MIKASA_NCR_TRANSACTION cmd = mikasa_ncr_transaction;
+
+if (cmd.media_pending && uptr == &dka_unit[cmd.target]) {
+    mikasa_ncr_transaction.media_pending = FALSE;
+    if (!mikasa_ncr_transfer_command (cmd.dsp, cmd.cmd_next_dsp,
+        cmd.cdb, cmd.cdb_len)) {
+        mikasa_ncr_clear_transaction ();
+        mikasa_ncr_set_connected (FALSE);
+        if (!mikasa_ncr_wait_reselect)
+            mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_BF, cmd.cmd_next_dsp);
+        }
+    }
+return SCPE_OK;
+}
+
+void mikasa_ncr_media_removed (UNIT *uptr)
+{
+if (mikasa_ncr_transaction.media_pending &&
+    uptr == &dka_unit[mikasa_ncr_transaction.target]) {
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_set_connected (FALSE);
+    mikasa_ncr_set_sip (MIKASA_NCR_SIST0_UDC, 0);
+    }
+}
+
+static t_bool mikasa_ncr_run_script (uint32 dsp)
+{
+uint32 dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
+uint32 cmd_count;
+uint32 cmd_move_count;
+uint32 cmd_addr;
+uint32 cmd_next_dsp;
+uint32 target;
+MIKASA_NCR_SCRIPT_SCAN cmd_scan;
+uint8 cdb[16];
+
+/* Execute the prefix once. Register operations and DMA copies are visible
+   even when the script stops at an interrupt or WAIT before selecting. */
+if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_SCRIPT_NO_PHASE, TRUE,
+    TRUE, 0, &cmd_scan)) {
+    mikasa_ncr_clear_transaction ();
+    return FALSE;
+    }
+if (!cmd_scan.selected) {
+    mikasa_ncr_clear_transaction ();
+    if (cmd_scan.any_int_valid) {
+        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
+        return TRUE;
+        }
+    return mikasa_ncr_wait_reselect ||
+        (mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] & MIKASA_NCR_ISTAT_DIP);
+    }
+target = cmd_scan.target;
+/* The executed prefix may have installed a new descriptor table. */
+dsa = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSA);
+if (!mikasa_ncr_target_present (target)) {
+    sim_debug (MIKASA_DBG_PCI, &mikasa_dev,
+        "NCR target %u select timeout\n", target);
+    mikasa_ncr_disc_track_timeout (target);
+    mikasa_ncr_debug_state ("select-timeout");
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL2] &= ~MIKASA_NCR_SCNTL2_SDU;
+    mikasa_ncr_set_connected (FALSE);
+    mikasa_ncr_set_sip (MIKASA_NCR_SIST0_UDC, MIKASA_NCR_SIST1_STO);
+    return TRUE;
+    }
+dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSP);
+mikasa_ncr_begin_transaction (dsp, dsa, target);
+mikasa_ncr_set_connected (TRUE);
+mikasa_ncr_set_sip (MIKASA_NCR_SIST0_CMP, 0);
+if (!mikasa_ncr_do_msg_out (&dsp, dsa)) {
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_set_connected (FALSE);
+    return FALSE;
+    }
+if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_PHASE_CMD, TRUE, FALSE,
+    0, &cmd_scan)) {
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_set_connected (FALSE);
+    return FALSE;
+    }
+if (!cmd_scan.moves.count) {
+    if (cmd_scan.any_int_valid) {
+        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
+        return TRUE;
+        }
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_set_connected (FALSE);
+    return FALSE;
+    }
+cmd_next_dsp = cmd_scan.phase_next_dsp;
+cmd_addr = cmd_scan.moves.seg[0].addr;
+cmd_count = cmd_scan.moves.seg[0].count;
+cmd_move_count = cmd_count;
+if (cmd_count > sizeof (cdb))
+    cmd_count = sizeof (cdb);
+memset (cdb, 0, sizeof (cdb));
+if (!mikasa_ncr_read_dma_buf (cmd_addr, cdb, cmd_count)) {
+    mikasa_ncr_clear_transaction ();
+    mikasa_ncr_set_connected (FALSE);
+    return FALSE;
+    }
+if (cmd_count != 0)
+    mikasa_ncr_set_output_latch (cdb[0]);
+mikasa_ncr_finish_move (cmd_scan.moves.seg[0].op,
+    cmd_addr, cmd_move_count, cmd_count);
+if (!mikasa_ncr_transaction.lun && (dka_unit[target].flags & UNIT_ATT) &&
+    mikasa_ncr_media_transfer (cdb)) {
+    UNIT *uptr = &dka_unit[target];
+    int32 delay = dka_scsi_type (uptr)->devtype == SCSI_CDROM ? 7500 : 5000;
+
+    mikasa_ncr_transaction.media_pending = TRUE;
+    mikasa_ncr_transaction.dsp = dsp;
+    mikasa_ncr_transaction.cmd_next_dsp = cmd_next_dsp;
+    memcpy (mikasa_ncr_transaction.cdb, cdb, cmd_count);
+    mikasa_ncr_transaction.cdb_len = cmd_count;
+    sim_activate (uptr, delay);
+    return TRUE;
+    }
+return mikasa_ncr_transfer_command (dsp, cmd_next_dsp, cdb, cmd_count);
+}
+
 static t_bool mikasa_ncr_step_script (uint32 dsp)
 {
 uint32 stack[MIKASA_NCR_SCRIPT_STACK];
@@ -8406,8 +8583,7 @@ if ((op & MIKASA_NCR_TC_GROUP_MASK) == MIKASA_NCR_SCR_SEL_ABS) {
     mikasa_ncr_select_latches (op, table ? sel : (sel << 16), table);
     target = table ? ((sel >> 16) & MIKASA_NCR_SDID_WRITABLE) :
         (sel & MIKASA_NCR_SDID_WRITABLE);
-    if ((target < MIKASA_DKA_UNITS) &&
-        ((dka_unit[target].flags & UNIT_ATT) != 0)) {
+    if (mikasa_ncr_target_present (target)) {
         mikasa_ncr_set_connected (TRUE);
         mikasa_ncr_set_sip (MIKASA_NCR_SIST0_CMP, 0);
         }
@@ -8438,6 +8614,10 @@ return TRUE;
 
 static void mikasa_ncr_start_script (uint32 dsp)
 {
+/* One connected nexus owns the SCRIPTS engine until the target is ready.
+   ISTAT.ABRT and resets cancel the pending data phase. */
+if (mikasa_ncr_transaction.media_pending)
+    return;
 if (mikasa_ncr_transaction.status_pending) {
     uint8 status = mikasa_ncr_transaction.status;
 
@@ -14656,7 +14836,7 @@ for (off = map_off; off < map_end; ) {
             if (chunk > (MIKASA_DKA_BLOCK_SIZE - block_off))
                 chunk = MIKASA_DKA_BLOCK_SIZE - block_off;
             if ((block_index >= blocks) ||
-                !mikasa_disk_read (0, lbn + block_index,
+                !mikasa_disk_read (mikasa_boot_disk, lbn + block_index,
                 MIKASA_DKA_BLOCK_SIZE, block, &disk_done,
                 &disk_status) ||
                 (disk_done != MIKASA_DKA_BLOCK_SIZE) ||
@@ -53276,12 +53456,12 @@ strcpy (mikasa_boot_osflags, mikasa_booted_osflags);
 return;
 }
 
-static void mikasa_set_boot_env (CONST char *bootdev, uint32 osflags)
+static void mikasa_set_boot_env (uint32 target, uint32 osflags)
 {
-uint32 target = mikasa_boot_target (bootdev);
-
+mikasa_boot_disk = target;
 snprintf (mikasa_booted_dev, sizeof (mikasa_booted_dev),
-    "SCSI 0 %u 0 0 %u 0 0", MIKASA_SCSI_SLOT, target);
+    "SCSI 0 %u 0 %u %u 0 0", MIKASA_SCSI_SLOT, target,
+    target * MIKASA_DKA_UNIT_STRIDE);
 mikasa_set_boot_osflags (osflags);
 return;
 }
@@ -53337,7 +53517,7 @@ return mikasa_boot_pt_walk (va, pa) && ADDR_IS_MEM (*pa);
  * vector address in R0. boot.c has already mapped the EVNODE addresses
  * into the bootstrap page table at this point.
  */
-static void mikasa_capture_srm_osflags (t_uint64 hwrpb_pa)
+static void mikasa_capture_srm_boot_env (t_uint64 hwrpb_pa)
 {
 t_uint64 crb_off = ReadPQ (hwrpb_pa + HWRPB_CRB_OFFSET_OFF);
 t_uint64 fixup_pd, entry_va, pa, reloc_va, first, end, slot, node;
@@ -53345,8 +53525,8 @@ t_uint64 key;
 uint32 i, insn, size, root, flags;
 char value[sizeof (mikasa_booted_osflags)];
 
-/* Use the configured DKA flags if the ROM has no recognized EV table. */
-mikasa_set_boot_osflags (dka_osflags);
+/* Defaults for firmware without a recognizable EV table. */
+mikasa_set_boot_env (0, dka_osflags);
 if (crb_off >= ReadPQ (hwrpb_pa + 0x18) ||
     !mikasa_pal_valid_phys (hwrpb_pa + crb_off, 0x20))
     return;
@@ -53375,7 +53555,8 @@ for (slot = first; end - slot >= 16; slot += 16) {
     if (!mikasa_srm_boot_ram (slot + 8, &pa))
         return;
     key = ReadPQ (pa);
-    if (key != HWRPB_CRB_K_BOOT_OSFLAGS && key != HWRPB_CRB_K_BOOTED_OSFLAGS)
+    if (key != HWRPB_CRB_K_BOOTED_DEV && key != HWRPB_CRB_K_BOOT_OSFLAGS &&
+        key != HWRPB_CRB_K_BOOTED_OSFLAGS)
         continue;
     if (!mikasa_srm_boot_ram (slot, &pa))
         return;
@@ -53391,7 +53572,13 @@ for (slot = first; end - slot >= 16; slot += 16) {
         value[i] = (char) ReadPB (pa);
         }
     value[size] = 0;
-    if (key == HWRPB_CRB_K_BOOT_OSFLAGS)
+    if (key == HWRPB_CRB_K_BOOTED_DEV) {
+        strcpy (mikasa_booted_dev, value);
+        mikasa_boot_disk = (uint32) mikasa_parse_io_unit (value);
+        sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
+            "SRM booted_dev=\"%s\"\n", value);
+        }
+    else if (key == HWRPB_CRB_K_BOOT_OSFLAGS)
         strcpy (mikasa_boot_osflags, value);
     else {
         if (!mikasa_parse_srm_osflags_value (value, &root, &flags))
@@ -53540,8 +53727,9 @@ while ((*p != 0) && (count < 8)) {
     p = endp;
     }
 
-if ((count >= 5) && (values[4] < MIKASA_DKA_UNITS))
-    return (int32) values[4];
+if ((count >= 5) && (values[3] < MIKASA_DKA_UNITS) &&
+    (values[4] == values[3] * MIKASA_DKA_UNIT_STRIDE))
+    return (int32) values[3];
 return -1;
 }
 
@@ -54777,7 +54965,7 @@ uint32 i;
 if (!ADDR_IS_MEM (table_pa + MIKASA_SYSBOOT_INDEXF_HEADER_OFF +
     MIKASA_DKA_BLOCK_SIZE - 1))
     return FALSE;
-if (!mikasa_disk_read (0, MIKASA_ODS2_HOME_LBN, sizeof (home), home,
+if (!mikasa_disk_read (mikasa_boot_disk, MIKASA_ODS2_HOME_LBN, sizeof (home), home,
     &done, &status) || (done != sizeof (home)))
     return FALSE;
 ibmap_vbn = mikasa_get_le32 (home + MIKASA_ODS2_HOME_IBMAPVBN_OFF) &
@@ -54790,7 +54978,7 @@ if ((ibmap_vbn == 0) || (ibmap_lbn == 0) || (ibmap_size == 0) ||
     (file_header_vbn < ibmap_vbn))
     return FALSE;
 header_lbn = ibmap_lbn + ibmap_size;
-if (!mikasa_disk_read (0, header_lbn, sizeof (header), header, &done,
+if (!mikasa_disk_read (mikasa_boot_disk, header_lbn, sizeof (header), header, &done,
     &status) || (done != sizeof (header)))
     return FALSE;
 if ((mikasa_get_le32 (header + 0x00) != 0xFFFF6428u) ||
@@ -55490,7 +55678,7 @@ uint32 fid_seq;
 
 if ((fid_high == 0) || (header == NULL))
     return FALSE;
-if (!mikasa_disk_read (0, MIKASA_ODS2_HOME_LBN, sizeof (home), home,
+if (!mikasa_disk_read (mikasa_boot_disk, MIKASA_ODS2_HOME_LBN, sizeof (home), home,
     &done, &status) || (done != sizeof (home)) || (status != 0))
     return FALSE;
 ibmap_lbn = mikasa_get_le32 (home + MIKASA_ODS2_HOME_IBMAPLBN_OFF);
@@ -55501,7 +55689,7 @@ if ((ibmap_lbn == 0) || (ibmap_size == 0))
 header_lbn = ibmap_lbn + ibmap_size + fid_high - 1;
 done = 0;
 status = 0;
-if (!mikasa_disk_read (0, header_lbn, MIKASA_DKA_BLOCK_SIZE, header,
+if (!mikasa_disk_read (mikasa_boot_disk, header_lbn, MIKASA_DKA_BLOCK_SIZE, header,
     &done, &status) || (done != MIKASA_DKA_BLOCK_SIZE) || (status != 0))
     return FALSE;
 fid_seq = mikasa_get_le32 (header + 0x08);
@@ -55566,7 +55754,7 @@ for (off = map_off; (off < map_end) && (copied < copy_limit); ) {
 
         if (chunk > MIKASA_DKA_BLOCK_SIZE)
             chunk = MIKASA_DKA_BLOCK_SIZE;
-        if (!mikasa_disk_read (0, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
+        if (!mikasa_disk_read (mikasa_boot_disk, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
             &disk_done, &disk_status) ||
             (disk_done != MIKASA_DKA_BLOCK_SIZE) || (disk_status != 0))
             return FALSE;
@@ -55637,7 +55825,7 @@ for (off = map_off; (off < map_end) && (copied < copy_limit); ) {
 
         if (chunk > MIKASA_DKA_BLOCK_SIZE)
             chunk = MIKASA_DKA_BLOCK_SIZE;
-        if (!mikasa_disk_read (0, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
+        if (!mikasa_disk_read (mikasa_boot_disk, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
             &disk_done, &disk_status) ||
             (disk_done != MIKASA_DKA_BLOCK_SIZE) || (disk_status != 0))
             return FALSE;
@@ -55733,7 +55921,7 @@ for (off = map_off; (off < map_end) && (copied < copy_limit); ) {
                 MIKASA_DKA_BLOCK_SIZE;
             uint32 i;
 
-            if (!mikasa_disk_read (0, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
+            if (!mikasa_disk_read (mikasa_boot_disk, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
                 &disk_done, &disk_status) ||
                 (disk_done != MIKASA_DKA_BLOCK_SIZE) || (disk_status != 0))
                 return FALSE;
@@ -55818,7 +56006,7 @@ for (off = map_off; (off < map_end) && (copied < copy_limit); ) {
                 (file_off + copy_limit) - block_start :
                 MIKASA_DKA_BLOCK_SIZE;
 
-            if (!mikasa_disk_read (0, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
+            if (!mikasa_disk_read (mikasa_boot_disk, lbn, MIKASA_DKA_BLOCK_SIZE, buf,
                 &disk_done, &disk_status) ||
                 (disk_done != MIKASA_DKA_BLOCK_SIZE) || (disk_status != 0))
                 return FALSE;
@@ -58555,7 +58743,7 @@ while (done < bytes) {
     t_uint64 disk_status = 0;
     uint32 i;
 
-    if (!mikasa_disk_read (0, lbn + (done / MIKASA_DKA_BLOCK_SIZE),
+    if (!mikasa_disk_read (mikasa_boot_disk, lbn + (done / MIKASA_DKA_BLOCK_SIZE),
         chunk, buf, &disk_done, &disk_status) || (disk_done != chunk) ||
         (disk_status != 0)) {
         sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
@@ -60194,7 +60382,7 @@ t_bool cached_handoff_args = FALSE;
 t_bool synthetic_rpb;
 t_bool synthetic_arg;
 uint32 real_devtyp = 0x40;
-uint32 real_unit = 0;
+uint32 real_unit = mikasa_boot_disk * MIKASA_DKA_UNIT_STRIDE;
 uint32 real_csrphy = 0xFFFFFFFFu;
 uint32 real_adpphy = 0xFFFFFFFFu;
 uint32 real_mbpr = 0xFFFFFFFFu;
@@ -61023,9 +61211,9 @@ mikasa_apb_last_cmd = cmd;
 mikasa_apb_last_lbn = lbn;
 mikasa_apb_last_addr = addr;
 if (cmd == MIKASA_APB_IO_CMD_READ)
-    ok = mikasa_apb_iobox_read (0, lbn, addr, base_pa);
+    ok = mikasa_apb_iobox_read (mikasa_boot_disk, lbn, addr, base_pa);
 else
-    ok = mikasa_apb_iobox_write (0, lbn, addr, base_pa);
+    ok = mikasa_apb_iobox_write (mikasa_boot_disk, lbn, addr, base_pa);
 if (!ok)
     mikasa_write_phys_long (pa, cmd | MIKASA_APB_IO_ERR);
 return;
@@ -68267,7 +68455,7 @@ if (mikasa_pal_valid_phys (cpu_blk + MIKASA_CNS_SCBB, sizeof (t_uint64))) {
     mikasa_pal_scbb = val << VA_N_OFF;
     }
 mikasa_pal_ptbr = mikasa_boot_l1_pt_pa;
-mikasa_capture_srm_osflags (hwrpb_pa);
+mikasa_capture_srm_boot_env (hwrpb_pa);
 mikasa_pal_vtbr = mikasa_boot_vptb_va;
 mikasa_pal_virbnd = M64;
 mikasa_pal_sysptbr = 0;
@@ -70646,7 +70834,7 @@ if (vms_veneer)
 return SCPE_OK;
 }
 
-t_stat mikasa_boot_prepare (CONST char *bootdev, uint32 osflags,
+t_stat mikasa_boot_prepare (uint32 target, uint32 osflags,
     t_uint64 image_bytes)
 {
 const ALPHA_CPU_PROFILE *profile = alpha_cpu_get_profile ();
@@ -70711,7 +70899,7 @@ if (mem_pages <= (console_pages + 1))
 mikasa_apb_dma_valid = FALSE;
 mikasa_apb_trace_count = 0;
 mikasa_ptbr_write_trace_count = 0;
-mikasa_set_boot_env (bootdev, osflags);
+mikasa_set_boot_env (target, osflags);
 mikasa_clear_io_channels ();
 mikasa_build_boot_pt ();
 mikasa_load_boot_tlb ();
@@ -70782,7 +70970,7 @@ R[5] = osflags;
 R[0] = 0;                                           /* boot dev type (disk) */
 R[1] = 0;                                           /* nexus/adapter info */
 R[2] = 0;                                           /* controller/unit ext */
-R[3] = 0;                                           /* unit number */
+R[3] = mikasa_boot_disk * MIKASA_DKA_UNIT_STRIDE;   /* unit number */
 R[4] = 0;                                           /* reserved boot arg */
 R[16] = hwrpb_pa;
 R[17] = 0;

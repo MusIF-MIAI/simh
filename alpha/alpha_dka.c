@@ -27,6 +27,7 @@
 
 #define DKA_NUMUNITS            4
 #define DKA_BLOCK_SIZE          512
+#define DKA_CDROM               (1u << SCSI_V_UF)
 #define DKA_APB_LOAD_PA         0x00200000
 #define DKA_APB_ENTRY_VA        0x20000000
 #define DKA_BOOT_COUNT_OFF      0x1E0
@@ -44,9 +45,11 @@ t_stat dka_detach (UNIT *uptr);
 t_stat dka_boot (int32 unitno, DEVICE *dptr);
 t_stat dka_set_osflags (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat dka_show_osflags (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
-t_stat mikasa_boot_prepare (CONST char *bootdev, uint32 osflags,
+t_stat mikasa_boot_prepare (uint32 target, uint32 osflags,
     t_uint64 image_bytes);
 void mikasa_set_boot_osflags (uint32 osflags);
+t_stat mikasa_ncr_media_svc (UNIT *uptr);
+void mikasa_ncr_media_removed (UNIT *uptr);
 
 static uint32 dka_get_unit_index (UNIT *uptr);
 static uint32 dka_get_le32 (const uint8 *buf, uint32 off);
@@ -56,16 +59,44 @@ static t_stat dka_read_blocks (UNIT *uptr, t_uint64 lbn, uint32 blocks,
 
 uint32 dka_osflags = 0;
 
-SCSI_DEV dka_scsi_dev = {
+static SCSI_DEV dka_rz58 = {
     SCSI_DISK, 0, 2, FALSE, DKA_BLOCK_SIZE, 0,
     "DEC", "RZ58     (C) DEC", "2000", "RZ58", 0
     };
 
+/* RRD42 in VMS mode (mode select jumper installed, 512-byte blocks). */
+static SCSI_DEV dka_rrd42 = {
+    SCSI_CDROM, 0, 2, TRUE, DKA_BLOCK_SIZE, 0,
+    "DEC", "RRD42   (C) DEC", "4.5d", "RRD42", 0
+    };
+
+SCSI_DEV *dka_scsi_type (UNIT *uptr)
+{
+return (uptr->flags & DKA_CDROM) ? &dka_rrd42 : &dka_rz58;
+}
+
+static t_stat dka_set_type (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+if (cptr != NULL)
+    return SCPE_ARG;
+if (uptr->flags & UNIT_ATT)
+    return SCPE_ALATT;
+uptr->flags = (uptr->flags & ~DKA_CDROM) | val;
+uptr->up7 = dka_scsi_type (uptr);
+return SCPE_OK;
+}
+
+static t_stat dka_show_type (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+fprintf (st, "type=%s", dka_scsi_type (uptr)->name);
+return SCPE_OK;
+}
+
 UNIT dka_unit[] = {
-    { UDATA (NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) },
-    { UDATA (NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) },
-    { UDATA (NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) },
-    { UDATA (NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) }
+    { UDATA (&mikasa_ncr_media_svc, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) },
+    { UDATA (&mikasa_ncr_media_svc, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) },
+    { UDATA (&mikasa_ncr_media_svc, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) },
+    { UDATA (&mikasa_ncr_media_svc, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE, 0) }
     };
 
 REG dka_reg[] = {
@@ -74,6 +105,14 @@ REG dka_reg[] = {
     };
 
 MTAB dka_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "RZ58",
+      &dka_set_type, NULL, NULL, "Select RZ58 fixed disk" },
+    { MTAB_XTD|MTAB_VDV, DKA_CDROM, NULL, "RRD42",
+      &dka_set_type, NULL, NULL, "Select RRD42 CD-ROM" },
+    { MTAB_XTD|MTAB_VDV, DKA_CDROM, NULL, "CDROM",
+      &dka_set_type, NULL, NULL, "Select RRD42 CD-ROM" },
+    { MTAB_XTD|MTAB_VDV, 0, "TYPE", NULL,
+      NULL, &dka_show_type, NULL, "Show SCSI drive model" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "OSFLAGS", "OSFLAGS",
       &dka_set_osflags, &dka_show_osflags, NULL,
       "Set OpenVMS Alpha APB boot flags passed in R5" },
@@ -111,12 +150,6 @@ DEVICE dka300_dev = {
     &dka_boot, &dka_attach, &dka_detach, NULL,
     DEV_SECTORS, 0, NULL
     };
-
-static void dka_set_scsi_unit (UNIT *uptr)
-{
-uptr->up7 = &dka_scsi_dev;
-return;
-}
 
 static uint32 dka_get_unit_index (UNIT *uptr)
 {
@@ -189,7 +222,9 @@ char path[CBUFSIZE];
 t_offset fsize;
 t_stat r;
 
-dka_set_scsi_unit (uptr);
+uptr->up7 = dka_scsi_type (uptr);
+if (uptr->flags & DKA_CDROM)
+    sim_switches |= SWMASK ('R');
 get_glyph_quoted (cptr, path, 0);
 fsize = sim_fsize_name_ex (path);
 if (fsize > 0)
@@ -204,8 +239,11 @@ return SCPE_OK;
 
 t_stat dka_detach (UNIT *uptr)
 {
-dka_set_scsi_unit (uptr);
-return scsi_detach (uptr);
+t_stat r = scsi_detach (uptr);
+
+if (r == SCPE_OK)
+    mikasa_ncr_media_removed (uptr);
+return r;
 }
 
 t_stat dka_boot (int32 unitno, DEVICE *dptr)
@@ -245,7 +283,7 @@ r = dka_read_blocks (uptr, boot_lbn, (uint32) boot_blocks, DKA_APB_LOAD_PA);
 if (r != SCPE_OK)
     return r;
 image_bytes = boot_blocks * DKA_BLOCK_SIZE;
-r = mikasa_boot_prepare (boot_name, dka_osflags, image_bytes);
+r = mikasa_boot_prepare ((uint32) unitno, dka_osflags, image_bytes);
 if (r != SCPE_OK)
     return r;
 
@@ -269,7 +307,8 @@ t_stat dka_reset (DEVICE *dptr)
 uint32 i;
 
 for (i = 0; i < dptr->numunits; i++) {
-    dka_set_scsi_unit (&dptr->units[i]);
+    mikasa_ncr_media_removed (&dptr->units[i]);
+    dptr->units[i].up7 = dka_scsi_type (&dptr->units[i]);
     scsi_reset_unit (&dptr->units[i]);
     }
 return SCPE_OK;

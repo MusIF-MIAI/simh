@@ -3,6 +3,29 @@
 This directory now contains the first SIMH bring-up slice for an
 AlphaServer 1000 4/266, DEC platform name Mikasa.
 
+## Installing OpenVMS Alpha V7.3
+
+Run these commands from the SIMH checkout. The profile uses the Mikasa SRM
+payload at `../firmware/as1000/mksrmrom.payload.bin`. Give the installation
+its own directory and a fresh 2 GiB target. Run the first command only once.
+
+```sh
+mkdir ../vms73-work && truncate -s 2G ../vms73-work/system.img
+make alpha
+BIN/alpha alpha/mikasa-v73-install.ini /path/to/AG-QSBZE-BE.iso ../vms73-work/system.img
+```
+
+At `>>>`, enter `BOOT DKA100`. This is the RRD42 containing the OpenVMS
+Alpha distribution CD (volume `ALPHA073`). Enter the date and time if asked.
+Choose option **1** to install, **INITIALIZE**, then **DKA0:** for the new
+system disk. Check the target name before confirming initialization. Select
+a SYSTEM password and answer the cluster and software questions for your site.
+
+When installation completes, shut down the standalone environment with option
+**8**. At the SIMH `sim>` prompt, `BOOT CPU` returns to SRM. Enter
+`BOOT DKA0` to start the installed system and let AUTOGEN finish. Use the
+same disk and its adjacent `.rtc` file on subsequent starts.
+
 ## Reproducing the FERMI boot
 
 Build with `make alpha` and run `BIN/alpha RegisterSanityCheck`. Start the
