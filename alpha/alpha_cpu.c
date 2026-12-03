@@ -480,13 +480,10 @@ static const uint32 vms73_idle_prefix_8a[] = {
     0x40190059, 0xa3190000, 0xf7000203, 0xa22e2900,
     0xf2200205, 0xa2ee1700, 0x46e50011
     };
-/* V7.3 images with the same final BNE can test the first flag with
-   opposite branch conditions. Match each complete instruction sequence. */
-static const uint32 vms73_idle_prefix_89_beq[] = {
-    0xa22e2900, 0xe620021d, 0xa2ee1700, 0x46e50011
-    };
-static const uint32 vms73_idle_prefix_89_bne[] = {
-    0xa22e2900, 0xf620021d, 0xa2ee1700, 0x46e50011
+/* The code before the V7.3 -119 back edge varies. The poll itself is
+   LDL R23,1700(R14) / AND R23,R5,R17 / BNE R17. */
+static const uint32 vms73_idle_prefix_89[] = {
+    0xa2ee1700, 0x46e50011
     };
 
 /* Inspect only the already fetched kernel page, regardless of load address. */
@@ -1042,11 +1039,9 @@ while (reason == 0) {
             if (sim_idle_enab &&
                 ((ir == 0xf63fff8a && mikasa_vms_idle_branch (inst_pc,
                     vms73_idle_prefix_8a, sizeof (vms73_idle_prefix_8a))) ||
-                 (ir == 0xf63fff89 &&
-                  (mikasa_vms_idle_branch (inst_pc, vms73_idle_prefix_89_beq,
-                                           sizeof (vms73_idle_prefix_89_beq)) ||
-                   mikasa_vms_idle_branch (inst_pc, vms73_idle_prefix_89_bne,
-                                           sizeof (vms73_idle_prefix_89_bne))))))
+                 (ir == 0xf63fff89 && R[17] == 1 && (R[23] & 1) &&
+                  mikasa_vms_idle_branch (inst_pc, vms73_idle_prefix_89,
+                                          sizeof (vms73_idle_prefix_89)))))
                 mikasa_idle (TRUE);
             PCQ_ENTRY;
             dsp = I_GETBDSP (ir);

@@ -147,6 +147,12 @@ if __name__ == "__main__":
         # Move the idle mask and its load together. The loop still runs,
         # but the instruction sequence must no longer match.
         assert not run("idle", scheduler.replace("1700", "1704"))
+    # Moving the earlier flag's branch target leaves the idle poll intact.
+    assert run("idle", SCHEDULER73_89_BEQ.replace("e620021d", "e620021c"))
+    # Jump straight to the BNE with a stale, nonzero R17. The instructions
+    # in memory still match, but R23 does not contain this CPU's idle bit.
+    direct_bne = SCHEDULER73_89_BNE.replace("c3e00071", "c3e00075")
+    assert not run("idle", direct_bne + "\ndep R17 1\ndep R23 0")
     # Changing the destination of a discarded register move preserves the
     # loop behavior but invalidates its scheduler signature.
     assert not run("idle", SCHEDULER62.replace("47ff0419", "47ff0418"))
