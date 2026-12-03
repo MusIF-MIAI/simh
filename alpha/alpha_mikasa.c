@@ -23,6 +23,7 @@
 #include "alpha_defs.h"
 #include "alpha_mikasa_eth.h"
 #include "alpha_cirrus.h"
+#include "alpha_wss.h"
 #include "alpha_ev5_defs.h"
 #include "alpha_ev4_pal_defs.h"
 #include "alpha_ev4_state.h"
@@ -2716,7 +2717,6 @@ static t_bool mikasa_disk_read (uint32 unit, t_uint64 lbn, t_uint64 bytes,
 static t_bool mikasa_disk_write (uint32 unit, t_uint64 lbn, t_uint64 bytes,
     uint8 *buf, t_uint64 *done, t_uint64 *status);
 static t_bool mikasa_pci_dma_addr_to_pa (uint32 addr, t_uint64 *pa);
-static t_bool mikasa_pci_dma_read_byte (uint32 addr, uint8 *val);
 static t_bool mikasa_pci_dma_write_byte (uint32 addr, uint8 val);
 static t_bool mikasa_pci_dma_read_long (uint32 addr, uint32 *val);
 static void mikasa_write_phys_long (t_uint64 pa, t_uint64 dat);
@@ -2726,7 +2726,6 @@ static uint8 mikasa_read_phys_byte (t_uint64 pa);
 static uint32 mikasa_read_phys_long (t_uint64 pa);
 static t_uint64 mikasa_read_phys_quad (t_uint64 pa);
 static void mikasa_irq_update (void);
-static void mikasa_pic_set_irq (uint32 irq, t_bool state);
 static uint8 mikasa_pic_iack (void);
 static uint32 mikasa_ncr_sext24 (uint32 val);
 static uint32 mikasa_ncr_next_script_addr (uint32 dsp, uint32 op);
@@ -5820,7 +5819,7 @@ sim_debug (MIKASA_DBG_IO, &mikasa_dev, "PIC IACK spurious\n");
 return mikasa_pic_vec[0] + 7;
 }
 
-static void mikasa_pic_set_irq (uint32 irq, t_bool state)
+void mikasa_pic_set_irq (uint32 irq, t_bool state)
 {
 uint32 which = (irq >= 8) ? 1 : 0;
 uint8 bit = 1u << (irq & 7);
@@ -9499,6 +9498,8 @@ uint8 val;
 irr = (~irr) & M16;
 if (mikasa_ncr_io_read (port, &val))
     return val;
+if (wss_io_read (port, &val))
+    return val;
 if (mikasa_tulip_io_read (port, &val))
     return val;
 if (mikasa_vga_model != VGA_OFF && mikasa_vga_io_port (port))
@@ -9566,6 +9567,8 @@ return 0;
 static void mikasa_isa_write (uint32 port, uint8 val)
 {
 if (mikasa_ncr_io_write (port, val))
+    return;
+if (wss_io_write (port, val))
     return;
 if (mikasa_tulip_io_write (port, val))
     return;
@@ -53875,7 +53878,7 @@ if (ADDR_IS_MEM (addr)) {
 return FALSE;
 }
 
-static t_bool mikasa_pci_dma_read_byte (uint32 addr, uint8 *val)
+t_bool mikasa_pci_dma_read_byte (uint32 addr, uint8 *val)
 {
 t_uint64 pa;
 

@@ -2224,7 +2224,7 @@ ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c ${ALPHAD}/alpha_ci
     ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev4_ipr.c ${ALPHAD}/alpha_ev4_pal.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
     ${ALPHAD}/alpha_fpv.c ${ALPHAD}/alpha_io.c \
-    ${ALPHAD}/alpha_mikasa.c ${ALPHAD}/alpha_mikasa_eth.c ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
+    ${ALPHAD}/alpha_mikasa.c ${ALPHAD}/alpha_mikasa_eth.c ${ALPHAD}/alpha_wss.c ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
 ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 -DUSE_SIM_VIDEO ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS}
 
 SAGED = ${SIMHD}/SAGE

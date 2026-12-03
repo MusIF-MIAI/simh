@@ -28,6 +28,42 @@ and requests a reboot. If SIMH stops at `sim>` again, repeat `BOOT CPU`
 and `BOOT DKA0`. After `SYSTEM job terminated`, press Return for the console
 login. Use the same disk and its adjacent `.rtc` file on subsequent starts.
 
+## Sound playback on FERMI
+
+Add `SET WSS ENABLED` before `BOOT CPU` and use a SIMH build with SDL2
+audio. WSS exposes an AD1848-compatible ISA playback device at ports
+0x604–0x60b. The usual 0x530 address overlaps the Mikasa operator panel.
+The codec supports programmed I/O and primary 8237 playback DMA. Recording
+and FM synthesis are unimplemented.
+
+To play the DEC sample on OpenVMS Alpha V6.2, transfer
+`alpha/tools/wssplay.c` as text to a writable guest directory. In that
+directory, run these commands from an account authorized for PFNMAP:
+
+```text
+$ CC WSSPLAY.C
+$ LINK/NOUSERLIBRARY WSSPLAY.OBJ
+$ SET PROCESS/PRIVILEGE=PFNMAP
+$ RUN WSSPLAY
+```
+
+WSSPLAY reads `SYS$EXAMPLES:SOUND_SAMPLE.SND` by default (8 kHz signed
+16-bit little-endian stereo). It also plays mono or stereo 8 kHz mu-law
+Sun AU files. To supply a filename from the same directory:
+
+```text
+$ WSSPLAY :== $'F$ENVIRONMENT("DEFAULT")'WSSPLAY.EXE
+$ WSSPLAY SYS$COMMON:[SYSHLP.EXAMPLES.DECW]BIKE-HORN.AU
+```
+
+This diagnostic accesses the codec directly and needs exclusive use of
+the board. On the recovered FERMI image, V6.2 autoconfiguration did not
+create `AUA0:`. Manually connecting `SYS$MSBDRIVER` left the device offline.
+Applications using that driver still need working bus resource discovery.
+The original Motif DECsound on FERMI uses the older `SOA0:` interface.
+The host-side regression runs with `python3 alpha/tests/mikasa_wss.py` and
+checks the PCM delivered to SDL, DMA terminal count and the PIC interrupt.
+
 ## Reproducing the FERMI boot
 
 Build with `make alpha` and run `BIN/alpha RegisterSanityCheck`. Start the

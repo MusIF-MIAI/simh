@@ -31,6 +31,7 @@ extern DEVICE tlb_dev;
 extern DEVICE ev5pal_dev;
 extern DEVICE rom_dev;
 extern DEVICE mikasa_dev;
+extern DEVICE wss_dev;
 extern DEVICE mikasa_eth_dev;
 extern DEVICE dka0_dev;
 extern DEVICE dka100_dev;
@@ -51,6 +52,7 @@ DEVICE *sim_devices[] = {
     &ev5pal_dev,
     &mikasa_dev,
     &mikasa_eth_dev,
+    &wss_dev,
     &rom_dev,
     &dka0_dev,
     &dka100_dev,
