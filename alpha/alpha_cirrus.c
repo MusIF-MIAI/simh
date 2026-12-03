@@ -19,9 +19,15 @@ static size_t rom_size;
 static uint8 vram[VRAM_BYTES];
 static uint8 seq[256], gfx[256], crtc[256], attr[32];
 static uint8 si, gi, ci, ai, misc, dac_mask, dac_mode;
-static uint8 dac[256][3], dac_read, dac_write, dac_component;
+static uint8 dac[256][3], cursor_dac[16][3], dac_read, dac_write, dac_component;
+static uint32 cursor_pos[2];            /* SR10 (X) and SR11 (Y) */
 static t_bool attr_data, attr_video, dirty, video_failed;
 static VID_DISPLAY *screen;
+
+t_bool cirrus_display_open (void)
+{
+return screen != NULL;
+}
 
 t_stat cirrus_set_rom (UNIT *uptr, int32 val, CONST char *path, void *desc)
 {
@@ -79,6 +85,8 @@ memset (gfx, 0, sizeof (gfx));
 memset (crtc, 0, sizeof (crtc));
 memset (attr, 0, sizeof (attr));
 memset (dac, 0, sizeof (dac));
+memset (cursor_dac, 0, sizeof (cursor_dac));
+memset (cursor_pos, 0, sizeof (cursor_pos));
 si = gi = ci = ai = misc = 0;
 seq[6] = 0x0F;                         /* extensions locked */
 seq[0x0A] = 0x08;                      /* BIOS scratch: 512 KiB */
@@ -89,15 +97,29 @@ attr_data = attr_video = video_failed = FALSE;
 dirty = TRUE;
 }
 
+static uint8 *dac_entry (uint8 index)
+{
+return (seq[0x12] & 2) ? cursor_dac[index & 15] : dac[index];
+}
+
 uint8 cirrus_io_read (uint32 port)
 {
 uint8 value;
+uint32 sr = si & 0x1F;
 switch (port) {
     case 0x3C0: return ai | (attr_video ? 0x20 : 0);
     case 0x3C1: return attr[ai];
     case 0x3CC: return misc;
-    case 0x3C4: return si;
-    case 0x3C5: return si > 6 && seq[6] != 0x12 ? 0xFF : seq[si];
+    case 0x3C4:
+        if (seq[6] == 0x12 && (sr == 0x10 || sr == 0x11))
+            return sr | ((cursor_pos[sr - 0x10] & 7) << 5);
+        return si;
+    case 0x3C5:
+        if (si > 6 && seq[6] != 0x12)
+            return 0xFF;
+        if (sr == 0x10 || sr == 0x11)
+            return cursor_pos[sr - 0x10] >> 3;
+        return seq[si];
     case 0x3CE: return gi;
     case 0x3CF: return gi > 8 && seq[6] != 0x12 ? 0xFF : gfx[gi];
     case 0x3B4: case 0x3D4: return ci;
@@ -111,7 +133,7 @@ switch (port) {
     case 0x3C7: return dac_mode;
     case 0x3C8: return dac_write;
     case 0x3C9:
-        value = dac[dac_read][dac_component++];
+        value = dac_entry (dac_read)[dac_component++];
         if (dac_component == 3) {
             dac_component = 0;
             ++dac_read;
@@ -127,6 +149,7 @@ switch (port) {
 
 void cirrus_io_write (uint32 port, uint8 value)
 {
+uint32 sr = si & 0x1F;
 switch (port) {
     case 0x3C0:
         if (attr_data)
@@ -142,6 +165,8 @@ switch (port) {
     case 0x3C5:
         if (si == 6)
             seq[6] = (value & 0x17) == 0x12 ? 0x12 : 0x0F;
+        else if (seq[6] == 0x12 && (sr == 0x10 || sr == 0x11))
+            cursor_pos[sr - 0x10] = (value << 3) | (si >> 5);
         else if (si < 6 || seq[6] == 0x12)
             seq[si] = value;
         break;
@@ -159,7 +184,7 @@ switch (port) {
     case 0x3C7: dac_read = value; dac_component = 0; dac_mode = 3; return;
     case 0x3C8: dac_write = value; dac_component = 0; dac_mode = 0; return;
     case 0x3C9:
-        dac[dac_write][dac_component++] = value & 63;
+        dac_entry (dac_write)[dac_component++] = value & 63;
         if (dac_component == 3) {
             dac_component = 0;
             ++dac_write;
@@ -230,6 +255,41 @@ static uint8 dac_to_rgb (uint8 value)
 return (value << 2) | (value >> 4);
 }
 
+static uint32 map_color (const uint8 rgb[3])
+{
+return vid_map_rgb_window (screen, dac_to_rgb (rgb[0]), dac_to_rgb (rgb[1]), dac_to_rgb (rgb[2]));
+}
+
+static void draw_cursor (uint32 *pixels, const uint32 *palette, uint32 start, uint32 pitch)
+{
+uint32 size = (seq[0x12] & 4) ? 64 : 32;
+uint32 stride = size == 64 ? 16 : 4;
+uint32 mask_offset = size == 64 ? 8 : 128;
+uint32 slot = seq[0x13] & (size == 64 ? 0x3C : 0x3F);
+const uint8 *pattern = vram + VRAM_BYTES - 16384 + slot * 256;
+uint32 background = map_color (cursor_dac[0]);
+uint32 foreground = map_color (cursor_dac[15]);
+uint32 x, y;
+
+/* D3: the 32-pixel cursor has two contiguous planes. The 64-pixel
+   format interleaves the two planes on every scanline. */
+for (y = 0; y < size && cursor_pos[1] + y < HEIGHT; ++y) {
+    uint32 row = cursor_pos[1] + y;
+    for (x = 0; x < size && cursor_pos[0] + x < WIDTH; ++x) {
+        uint32 col = cursor_pos[0] + x;
+        uint32 byte = y * stride + x / 8;
+        uint8 bit = 0x80 >> (x & 7);
+        t_bool ink = (pattern[byte] & bit) != 0;
+        if (pattern[byte + mask_offset] & bit)
+            pixels[row * WIDTH + col] = ink ? foreground : background;
+        else if (ink) {
+            uint8 index = vram[(start + row * pitch + col) & VRAM_MASK];
+            pixels[row * WIDTH + col] = palette[(index ^ 0xFF) & dac_mask];
+            }
+        }
+    }
+}
+
 void cirrus_refresh (DEVICE *dptr)
 {
 static uint32 pixels[WIDTH * HEIGHT];
@@ -246,7 +306,8 @@ if (!screen) {
         dirty = FALSE;
         return;
         }
-    if (vid_open_window (&screen, dptr, "Cirrus GD5422", WIDTH, HEIGHT, 0) != SCPE_OK) {
+    if (vid_open_window (&screen, dptr, "Cirrus GD5422", WIDTH, HEIGHT,
+        SIM_VID_INPUTCAPTURED) != SCPE_OK) {
         video_failed = TRUE;
         sim_messagef (SCPE_NOFNC, "MIKASA: cannot open Cirrus GD5422 display\n");
         return;
@@ -254,14 +315,15 @@ if (!screen) {
     }
 if (visible) {
     for (i = 0; i < 256; ++i)
-        palette[i] = vid_map_rgb_window (screen, dac_to_rgb (dac[i][0]),
-            dac_to_rgb (dac[i][1]), dac_to_rgb (dac[i][2]));
+        palette[i] = map_color (dac[i]);
     pitch = (crtc[0x13] | ((crtc[0x1B] & 0x10) << 4)) * 8;
     start = ((crtc[0x1B] & 1) << 16) | ((crtc[0x1B] & 4) << 15) |
         (crtc[0x0C] << 8) | crtc[0x0D];
     for (y = 0; y < HEIGHT; ++y)
         for (x = 0; x < WIDTH; ++x)
             pixels[y * WIDTH + x] = palette[vram[(start * 4 + y * pitch + x) & VRAM_MASK] & dac_mask];
+    if (seq[0x12] & 1)
+        draw_cursor (pixels, palette, start * 4, pitch);
     }
 else
     memset (pixels, 0, sizeof (pixels));

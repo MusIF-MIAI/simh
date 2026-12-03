@@ -345,10 +345,9 @@ Implemented:
   - ISA legacy DMA controller registers, ISA DMA page registers, and a minimal
     floppy-controller shell are present so standard I/O probes do not fall
     through to unhandled ports.
-  - A minimal 8042 keyboard-controller shell handles command-byte,
-    output-port, self-test, keyboard-interface test, keyboard reset, keyboard
-    ID, ACK, and common parameter-command probes while leaving the serial
-    console as the active console path.
+  - The 8042 controller connects a PS/2 keyboard and a three-button mouse.
+    DECwindows uses the SRM raw keyboard and mouse channels, OPA2 and OPA3.
+    The serial console on OPA0 remains available during a graphics session.
 - Mikasa SRM firmware loader:
   - `SET MIKASA ROM=<path>` accepts the AlphaServer 1000 LFU SRM image
     `mksrmrom.exe` and AXPbox-style `decompressed.rom` files.
@@ -424,14 +423,18 @@ Implemented:
   - The GD5422 models 512 KiB of video RAM, linear and banked packed-pixel
     access, and a 256-entry DAC. In an SDL build a window opens when the
     guest programs 800×600 at 8 bits per pixel and enables the display.
-    The serial console remains available. Text, planar graphics and local
-    keyboard/mouse input are outside the current implementation.
+    The GD5422 hardware cursor is drawn over the framebuffer. Text and
+    planar graphics modes are not implemented.
     At the serial SRM prompt, enter `BOOT DKA0`. During a normal FERMI V6.2
     startup, `SYS$GQEDRIVER` brings `GQA0:` online and DECwindows draws
-    its login dialog in the simulator window.
+    its login dialog in the simulator window. Left-click inside the window
+    to capture the keyboard and mouse. Press Ctrl and the right Shift key
+    together to release them.
     To test the registers and framebuffer independently, run
     `python3 alpha/tests/mikasa_cirrus.py BIN/alpha`. Add
     `--screenshot scanout.bmp` in a graphical session to verify SDL output.
+    Run `python3 alpha/tests/mikasa_ps2.py BIN/alpha` to check the controller,
+    keyboard commands, mouse packets and IRQ routing.
   - `SET MIKASA HALT=IN|OUT` controls the current emulated front-panel Halt
     input for repeatable SRM tests. `HALT=IN` is visible to the current OCP
     status path as bit `0x40`, but SRM still remains in the same post-banner

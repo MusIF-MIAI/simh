@@ -35,6 +35,13 @@ def main():
     def sparse(addr, mode):
         return 0x200000000 + addr * 32 + mode * 8
 
+    def cursor_position(x, y):
+        for reg, pos in ((0x10, x), (0x11, y)):
+            indexed(0x3C4, reg | ((pos & 7) << 5), pos >> 3)
+            out(0x3C4, reg)                 # index-only writes don't move the cursor
+            check(io(0x3C4), reg | ((pos & 7) << 5))
+            check(io(0x3C5), (pos >> 3) << 8)
+
     commands.append("set mikasa VGAROM=test.rom")
     check(sparse(0xC0000, 1), 0xAA55)
     check(sparse(0xC0002, 0), 0x010000)
@@ -83,6 +90,19 @@ def main():
     out(0x3C7, 1)
     for value in (63, 0, 0, 0, 0, 63):
         check(io(0x3C9), value << 8)
+    indexed(0x3C4, 0x12, 2)
+    for index, rgb in ((0, (0, 63, 0)), (15, (63, 0, 63))):
+        out(0x3C8, index)
+        for value in rgb:
+            out(0x3C9, value)
+        out(0x3C7, 0xF0 | index)            # extended colours alias on low nibble
+        for value in rgb:
+            check(io(0x3C9), value << 8)
+    indexed(0x3C4, 0x12, 1)
+    out(0x3C7, 0)
+    for _ in range(3):
+        check(io(0x3C9), 0)                 # normal entry 0 is still black
+    cursor_position(3, 2)
     if args.screenshot:
         for index, value in ((1, 99), (7, 0x40), (0x12, 0x57),
                              (0x13, 101), (0x0D, 1)):
@@ -91,9 +111,23 @@ def main():
         out(0x3C0, 0x20)
         store(0x300100004, 1)               # display start is 4 bytes into VRAM
         store(0x300100000 + 4 + 808, 2)     # pitch is independent of visible width
+        out(0x3C8, 0xFF)
+        for value in (63, 63, 0):
+            out(0x3C9, value)
+        store(0x300100000 + 4 + 2 * 808, 2 << 24)
+        indexed(0x3C4, 0x13, 61)
+        store(0x30017FD00, 0x30)            # 32x32: ink, then mask 128 bytes later
+        store(0x30017FD80, 0x50)
         commands.extend(("dep -l 1100 C3FFFFFF", "dep PC 1100",
                          "set runlimit 1000000 instructions", "go",
-                         "screenshot scanout.bmp"))
+                         "screenshot scanout.bmp", "set runlimit 1000000 instructions"))
+        indexed(0x3C4, 0x12, 5)
+        cursor_position(797, 598)
+        indexed(0x3C4, 0x13, 63)            # low two bits ignored for 64x64
+        store(0x30017FC10, 0x20)
+        store(0x30017FC18, 0x70)            # last scanline, third bit at x=799
+        commands.extend(("dep PC 1100", "set runlimit 1000000 instructions", "go",
+                         "screenshot cursor64.bmp"))
     commands.append("exit 0")
     with tempfile.TemporaryDirectory() as work:
         rom = bytearray(512)
@@ -107,6 +141,7 @@ def main():
             raise RuntimeError(result.stdout[-2000:] + result.stderr[-500:])
         if args.screenshot:
             bmp = (Path(work) / "scanout.bmp").read_bytes()
+            bmp64 = (Path(work) / "cursor64.bmp").read_bytes()
     if args.screenshot:
         assert bmp[:2] == b"BM"
         offset, = struct.unpack_from("<I", bmp, 10)
@@ -114,9 +149,18 @@ def main():
         bits, = struct.unpack_from("<H", bmp, 28)
         assert (width, abs(height)) == (800, 600) and bits in (24, 32)
         pitch = ((width * bits + 31) // 32) * 4
-        for y, bgr in ((0, b"\0\0\xff"), (1, b"\xff\0\0")):
-            pos = offset + (height - 1 - y if height > 0 else y) * pitch
-            assert bmp[pos:pos + 3] == bgr, (y, bmp[pos:pos + 3])
+        def pixel(image, x, y):
+            pos = offset + (height - 1 - y if height > 0 else y) * pitch + x * (bits // 8)
+            return image[pos:pos + 3]
+
+        assert pixel(bmp, 0, 0) == b"\0\0\xff"
+        assert pixel(bmp, 0, 1) == b"\xff\0\0"
+        assert [pixel(bmp, x, 2) for x in range(3, 7)] == [
+            b"\xff\0\0", b"\0\xff\0", b"\0\xff\xff", b"\xff\0\xff"]
+        assert pixel(bmp64, 4, 2) == b"\0\0\0"      # old cursor was erased
+        assert pixel(bmp64, 0, 599) == b"\0\0\0"
+        assert pixel(bmp64, 798, 599) == b"\0\xff\0"
+        assert pixel(bmp64, 799, 599) == b"\xff\0\xff"
         args.screenshot.write_bytes(bmp)
     print("PASS Mikasa Cirrus GD5422")
 

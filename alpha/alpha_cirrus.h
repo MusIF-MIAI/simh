@@ -4,6 +4,7 @@
 #include "alpha_defs.h"
 
 void cirrus_reset (void);
+t_bool cirrus_display_open (void);
 t_stat cirrus_set_rom (UNIT *uptr, int32 val, CONST char *path, void *desc);
 t_bool cirrus_rom_mapped (uint32 addr);
 t_uint64 cirrus_rom_read (uint32 addr, uint32 bytes);
