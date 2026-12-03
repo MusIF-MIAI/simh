@@ -22,6 +22,7 @@
 
 #include "alpha_defs.h"
 #include "alpha_mikasa_eth.h"
+#include "alpha_mikasa_eisa.h"
 #include "alpha_cirrus.h"
 #include "alpha_mikasa_keyboard.h"
 #include "alpha_mikasa_mouse.h"
@@ -2002,6 +2003,7 @@ t_stat mikasa_set_rom_payload (UNIT *uptr, int32 val, CONST char *cptr,
 t_stat mikasa_save_rom (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat mikasa_set_nvram (UNIT *uptr, int32 val, CONST char *cptr,
     void *desc);
+static t_stat mikasa_set_eisanvram (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat mikasa_set_vga (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat mikasa_set_halt (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat mikasa_boot_rom (int32 unitno);
@@ -2923,7 +2925,10 @@ static uint8 mikasa_sio_reg[256] = { 0 };
 static uint8 mikasa_fdc_reg[8] = { 0 };
 static uint8 mikasa_nmi_ctrl = 0;
 static uint8 mikasa_eisa_cram_page = 0;
-static uint8 mikasa_eisa_cram[MIKASA_EISA_CRAM_PAGES][MIKASA_EISA_CRAM_SIZE];
+static uint8 mikasa_eisa_cram[MIKASA_EISA_NVRAM_BYTES];
+static t_bool mikasa_eisa_initialized;
+static FILE *mikasa_eisa_file;
+static char mikasa_eisa_path[CBUFSIZE];
 static uint32 mikasa_comanche_reg[MIKASA_COMANCHE_SIZE >> 5] = { 0 };
 static uint32 mikasa_epic_reg[MIKASA_EPIC_SIZE >> 5] = { 0 };
 static uint32 mikasa_ncr_cfg[MIKASA_PCI_CFG_DWORDS] = { 0 };
@@ -3064,6 +3069,12 @@ fprintf (st, "reference boot %s, next BOOT CPU %s\n",
 return SCPE_OK;
 }
 
+static t_stat mikasa_show_eisanvram (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+fprintf (st, "EISA NVRAM %s", mikasa_eisa_file ? mikasa_eisa_path : "in memory");
+return SCPE_OK;
+}
+
 static t_stat mikasa_show_vga (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
 static const char * const models[] = { "DISABLED", "ENABLED", "CIRRUS5422" };
@@ -3090,6 +3101,9 @@ MTAB mikasa_mod[] = {
     { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, "NVRAM", "NVRAM",
       &mikasa_set_nvram, NULL, NULL,
       "Load or create a 128-byte Mikasa RTC/NVRAM image" },
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, "EISANVRAM", "EISANVRAM",
+      &mikasa_set_eisanvram, &mikasa_show_eisanvram, NULL,
+      "Load or create the 8 KiB Mikasa EISA configuration memory" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, "VGA", "VGA",
       &mikasa_set_vga, &mikasa_show_vga, NULL,
       "Select PCI probe (ENABLED), on-board CIRRUS5422 or DISABLED" },
@@ -4249,6 +4263,64 @@ sim_debug (MIKASA_DBG_IO, &mikasa_dev,
 return;
 }
 
+static t_stat mikasa_set_eisanvram (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+uint8 image[MIKASA_EISA_NVRAM_BYTES];
+FILE *file;
+t_stat status = SCPE_OK;
+t_bool creating = FALSE;
+
+if (!cptr || !*cptr || strlen (cptr) >= sizeof (mikasa_eisa_path))
+    return SCPE_ARG;
+file = sim_fopen (cptr, "rb+");
+if (!file && errno == ENOENT) {
+    file = sim_fopen (cptr, "wb+x");
+    if (file) {
+        creating = TRUE;
+        mikasa_eisa_factory (image, mikasa_vga_model == VGA_GD5422);
+        if (fwrite (image, 1, sizeof (image), file) != sizeof (image) || fflush (file))
+            status = SCPE_IOERR;
+        }
+    }
+else if (file) {
+    size_t size = fread (image, 1, sizeof (image), file);
+    int extra = fgetc (file);
+
+    if (ferror (file))
+        status = SCPE_IOERR;
+    else if (size != sizeof (image) || extra != EOF)
+        status = SCPE_FMT;
+    }
+if (!file)
+    return sim_messagef (SCPE_OPENERR, "MIKASA: cannot open EISA NVRAM %s\n", cptr);
+if (status != SCPE_OK) {
+    fclose (file);
+    if (creating)
+        remove (cptr);
+    if (status == SCPE_FMT)
+        return sim_messagef (status, "MIKASA: EISA NVRAM %s must be %u bytes\n",
+            cptr, MIKASA_EISA_NVRAM_BYTES);
+    return sim_messagef (status, "MIKASA: I/O error on EISA NVRAM %s\n", cptr);
+    }
+if (mikasa_eisa_file)
+    fclose (mikasa_eisa_file);
+mikasa_eisa_file = file;
+strcpy (mikasa_eisa_path, cptr);
+memcpy (mikasa_eisa_cram, image, sizeof (image));
+mikasa_eisa_initialized = TRUE;
+return SCPE_OK;
+}
+
+static uint8 *mikasa_eisa_byte (uint32 port)
+{
+if (!mikasa_eisa_initialized) {
+    mikasa_eisa_factory (mikasa_eisa_cram, mikasa_vga_model == VGA_GD5422);
+    mikasa_eisa_initialized = TRUE;
+    }
+return &mikasa_eisa_cram[mikasa_eisa_cram_page * MIKASA_EISA_CRAM_SIZE +
+    (port - MIKASA_EISA_CRAM)];
+}
+
 static t_bool mikasa_eisa_slot_id_port (uint32 port)
 {
 return ((port & 0x0FFF) >= MIKASA_EISA_SLOT_ID) &&
@@ -4259,8 +4331,7 @@ static uint8 mikasa_eisa_read (uint32 port)
 {
 if ((port >= MIKASA_EISA_CRAM) &&
     (port < (MIKASA_EISA_CRAM + MIKASA_EISA_CRAM_SIZE))) {
-    uint8 val = mikasa_eisa_cram[mikasa_eisa_cram_page &
-        (MIKASA_EISA_CRAM_PAGES - 1)][port - MIKASA_EISA_CRAM];
+    uint8 val = *mikasa_eisa_byte (port);
     sim_debug (MIKASA_DBG_EISA, &mikasa_dev,
         "EISA CRAM read page %02X offset %02X=%02X\n",
         mikasa_eisa_cram_page, port - MIKASA_EISA_CRAM, val);
@@ -4285,8 +4356,15 @@ static t_bool mikasa_eisa_write (uint32 port, uint8 val)
 {
 if ((port >= MIKASA_EISA_CRAM) &&
     (port < (MIKASA_EISA_CRAM + MIKASA_EISA_CRAM_SIZE))) {
-    mikasa_eisa_cram[mikasa_eisa_cram_page &
-        (MIKASA_EISA_CRAM_PAGES - 1)][port - MIKASA_EISA_CRAM] = val;
+    uint8 *cell = mikasa_eisa_byte (port);
+    if (*cell != val && mikasa_eisa_file) {
+        if (fseek (mikasa_eisa_file, (long)(cell - mikasa_eisa_cram), SEEK_SET) ||
+            fputc (val, mikasa_eisa_file) == EOF || fflush (mikasa_eisa_file)) {
+            sim_messagef (SCPE_IOERR, "MIKASA: write failed on EISA NVRAM %s\n", mikasa_eisa_path);
+            return TRUE;
+            }
+        }
+    *cell = val;
     sim_debug (MIKASA_DBG_EISA, &mikasa_dev,
         "EISA CRAM write page %02X offset %02X=%02X\n",
         mikasa_eisa_cram_page, port - MIKASA_EISA_CRAM, val);
@@ -71289,7 +71367,7 @@ memset (mikasa_sio_reg, 0, sizeof (mikasa_sio_reg));
 memset (mikasa_fdc_reg, 0, sizeof (mikasa_fdc_reg));
 mikasa_nmi_ctrl = 0;
 mikasa_eisa_cram_page = 0;
-memset (mikasa_eisa_cram, 0, sizeof (mikasa_eisa_cram));
+/* Reset the page selector only; configuration RAM is battery-backed. */
 mikasa_comanche_init_regs ();
 memset (mikasa_epic_reg, 0, sizeof (mikasa_epic_reg));
 mikasa_epic_reg[0] = MIKASA_EPIC_DCSR_REVISION;

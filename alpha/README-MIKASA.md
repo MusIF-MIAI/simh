@@ -408,7 +408,16 @@ Implemented:
     ```text
     SET MIKASA VGA=CIRRUS5422
     SET MIKASA VGAROM=../firmware/as1000/cirrus-gd5422-v100d.rom
+    SET MIKASA EISANVRAM=fermi-eisa.bin
     ```
+
+    The last command opens an 8192-byte EISA configuration image. A new
+    image uses the selected hardware profile. For CIRRUS5422 it contains
+    the DEC5000 motherboard in slot 0 with the eight default functions
+    from Digital's `!DEC5000.CFG`. The expansion slots start empty.
+    Existing images are loaded verbatim, and guest writes persist immediately.
+    Without a file, configuration survives SIMH resets within one session.
+    The RTC uses its own 128-byte image.
 
     Supply a separate ISA GD5422 video BIOS in linear byte order. SRM reads
     it at C0000 and runs its initialization code before booting OpenVMS.

@@ -29,6 +29,7 @@ add_simulator(alpha
         alpha_fpv.c
         alpha_io.c
         alpha_mikasa.c
+        alpha_mikasa_eisa.c
         alpha_mikasa_eth.c
         alpha_mikasa_keyboard.c
         alpha_mikasa_mouse.c
