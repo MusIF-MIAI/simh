@@ -1,0 +1,107 @@
+"""Exercise the GD5422 through Alpha load/store instructions and the APECS bus."""
+import argparse
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sim", type=Path, nargs="?",
+                        default=Path(__file__).resolve().parents[2] / "BIN/alpha")
+    parser.add_argument("--screenshot", type=Path, help="verify 800x600 scanout in an SDL build (.bmp)")
+    args = parser.parse_args()
+    commands = ["set cpu mikasa-4/266",
+                "set mikasa VGA=CIRRUS5422", "dep -l 1000 B0220000",  # STL R1,0(R2)
+                "dep -l 1004 A0220000"]                               # LDL R1,0(R2)
+
+    def store(addr, value):
+        commands.extend((f"dep R2 {addr:X}", f"dep R1 {value:X}", "dep PC 1000", "step 1"))
+
+    def check(addr, expected):
+        commands.extend((f"dep R2 {addr:X}", "dep PC 1004", "step 1",
+                         f"if R1&FFFFFFFF!={expected:X} exit 1"))
+
+    def io(port):
+        return 0x1C0000000 + port * 32
+
+    def out(port, value):
+        store(io(port), value << ((port & 3) * 8))
+
+    def indexed(port, index, value):
+        store(io(port) + 8, (index | (value << 8)) << ((port & 2) * 8))
+
+    def sparse(addr, mode):
+        return 0x200000000 + addr * 32 + mode * 8
+
+    check(io(0xC80) + 24, 0x0050A310)
+    out(0x3D4, 0x27)
+    check(io(0x3D5), 0xFF00)                # locked extended registers
+    indexed(0x3C4, 6, 0x12)
+    check(io(0x3D5), 0x8C00)
+    indexed(0x3D4, 0x27, 0xFF)
+    check(io(0x3D5), 0x8C00)                # read-only chip ID
+
+    indexed(0x3C4, 7, 0x11)                # 8bpp, linear window at ISA 1 MiB
+    store(sparse(0x100000, 3), 0x11223344)
+    check(0x300100000, 0x11223344)          # dense/sparse share VRAM
+    store(sparse(0x100001, 0), 0xAB00)
+    store(sparse(0x100002, 1), 0x98760000)
+    check(0x300180000, 0x9876AB44)          # upper 512 KiB wraps
+    indexed(0x3C4, 7, 1)
+    indexed(0x3CE, 6, 4)
+    indexed(0x3CE, 9, 4)
+    store(sparse(0xA0000, 3), 0x543210)
+    indexed(0x3CE, 0x0B, 1)                # two 32 KiB windows
+    indexed(0x3CE, 0x0A, 4)
+    check(sparse(0xA8000, 3), 0x543210)
+    indexed(0x3C4, 7, 0x11)
+    check(0x300104000, 0x543210)
+    indexed(0x3CE, 7, 0xEE)
+    out(0x3C4, 7)
+    check(io(0x3C5), 0x1100)                # register banks are independent
+
+    out(0x3C8, 1)
+    for value in (63, 0, 0, 0, 0, 63):
+        out(0x3C9, value)
+    out(0x3C7, 1)
+    for value in (63, 0, 0, 0, 0, 63):
+        check(io(0x3C9), value << 8)
+    if args.screenshot:
+        for index, value in ((1, 99), (7, 0x40), (0x12, 0x57),
+                             (0x13, 101), (0x0D, 1)):
+            indexed(0x3D4, index, value)
+        check(io(0x3D4), 0x0D)
+        out(0x3C0, 0x20)
+        store(0x300100004, 1)               # display start is 4 bytes into VRAM
+        store(0x300100000 + 4 + 808, 2)     # pitch is independent of visible width
+        commands.extend(("dep -l 1100 C3FFFFFF", "dep PC 1100",
+                         "set runlimit 1000000 instructions", "go",
+                         "screenshot scanout.bmp"))
+    commands.append("exit 0")
+    with tempfile.TemporaryDirectory() as work:
+        script = Path(work) / "cirrus.ini"
+        script.write_text("\n".join(commands) + "\n")
+        result = subprocess.run([args.sim.resolve(), script], capture_output=True,
+                                text=True, timeout=60, cwd=work)
+        if result.returncode or "%SIM-ERROR" in result.stdout:
+            raise RuntimeError(result.stdout[-2000:] + result.stderr[-500:])
+        if args.screenshot:
+            bmp = (Path(work) / "scanout.bmp").read_bytes()
+    if args.screenshot:
+        assert bmp[:2] == b"BM"
+        offset, = struct.unpack_from("<I", bmp, 10)
+        width, height = struct.unpack_from("<ii", bmp, 18)
+        bits, = struct.unpack_from("<H", bmp, 28)
+        assert (width, abs(height)) == (800, 600) and bits in (24, 32)
+        pitch = ((width * bits + 31) // 32) * 4
+        for y, bgr in ((0, b"\0\0\xff"), (1, b"\xff\0\0")):
+            pos = offset + (height - 1 - y if height > 0 else y) * pitch
+            assert bmp[pos:pos + 3] == bgr, (y, bmp[pos:pos + 3])
+        args.screenshot.write_bytes(bmp)
+    print("PASS Mikasa Cirrus GD5422")
+
+
+if __name__ == "__main__":
+    main()

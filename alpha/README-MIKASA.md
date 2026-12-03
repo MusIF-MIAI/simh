@@ -272,7 +272,7 @@ Implemented:
   - APECS PCI config cycles decode across the full 512 MB sparse aperture at
     `0x1E0000000`, so type-1 probes outside bus 0 return normal absent-device
     config data instead of falling through as unhandled host-bridge I/O.
-  - A Cirrus GD5446-compatible VGA probe shell is present at PCI slot 2. It
+  - The default Cirrus GD5446-compatible VGA probe shell is present at PCI slot 2. It
     exposes the expected PCI identity and writable BAR/command fields, handles
     legacy VGA indexed I/O ports, and absorbs legacy VGA memory plus option-ROM
     probes through both the PCI option-ROM BAR and low `0xA0000..0xCFFFF`
@@ -359,10 +359,21 @@ Implemented:
     counter behavior.
   - `SET MIKASA NVRAM=<path>` loads or creates a 128-byte MC146818-compatible
     RTC/NVRAM image. RTC writes are persisted immediately when this is set.
-  - `SET MIKASA VGA=ENABLED|DISABLED` controls the optional PCI VGA probe
-    shell. With VGA disabled, bounded SRM tests still reach the firmware
-    banner over serial without probing PCI slot 2, so the post-banner prompt
-    blocker is not just the Cirrus device.
+  - To try FERMI's on-board EISA Cirrus GD5422, place
+    `SET MIKASA VGA=CIRRUS5422` before `BOOT CPU`. Use `SHOW MIKASA VGA`
+    to check the selection. `VGA=ENABLED` selects the default PCI probe
+    device in slot 2. `VGA=DISABLED` removes both options.
+  - The GD5422 models 512 KiB of video RAM, linear and banked packed-pixel
+    access, and a 256-entry DAC. In an SDL build a window opens when the
+    guest programs 800×600 at 8 bits per pixel and enables the display.
+    The serial console remains available. Text, planar graphics and local
+    keyboard/mouse input are outside the current implementation.
+    A serial FERMI V6.2 boot lists `GQA0:` offline. Its startup procedure
+    `DECW$SPECIAL_AS1000_CIRRUS.COM` connects `SYS$GQEDRIVER` and checks
+    device availability before configuring the local display server.
+    To test the registers and framebuffer independently, run
+    `python3 alpha/tests/mikasa_cirrus.py BIN/alpha`. Add
+    `--screenshot scanout.bmp` in a graphical session to verify SDL output.
   - `SET MIKASA HALT=IN|OUT` controls the current emulated front-panel Halt
     input for repeatable SRM tests. `HALT=IN` is visible to the current OCP
     status path as bit `0x40`, but SRM still remains in the same post-banner
@@ -518,7 +529,7 @@ Not implemented yet:
   keeping SRM/VMS-sensitive INQUIRY, READ CAPACITY, READ/WRITE, MODE SENSE,
   VPD, and REQUEST SENSE behavior in the local shim until the common backend
   can match it.
-- Full SIA/media behavior, VGA rendering, full NVRAM, and multiprocessor
+- Full SIA/media behavior, additional VGA modes, full NVRAM, and multiprocessor
   support remain under development. The DECchip 21040 supports descriptor DMA,
   filtering, and frame exchange via the SIMH Ethernet backend. Run
   `python3 alpha/tests/mikasa_tulip.py` to test it with two local UDP endpoints.
