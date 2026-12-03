@@ -57,9 +57,9 @@ dep R5 1
 dep R14 0
 dep PC 1000"""
 
-# The other V7.3 loop uses BNE after the load at R14+2900 and has a
-# back edge one instruction longer. Both paths return to the same poll.
-SCHEDULER73_89 = VMS_SETUP + """dep -l 1000 c3e00071
+# V7.3 loops ending in F63FFF89 can test the first flag with BNE or BEQ.
+# Set the flag so each test reaches the final idle-mask check.
+SCHEDULER73_89_BNE = VMS_SETUP + """dep -l 1000 c3e00071
 dep -l 11c8 a22e2900
 dep -l 11cc f620021d
 dep -l 11d0 a2ee1700
@@ -71,6 +71,8 @@ dep R5 1
 dep R14 0
 dep PC 1000"""
 
+SCHEDULER73_89_BEQ = (SCHEDULER73_89_BNE.replace("f620021d", "e620021d")
+                      + "\ndep -l 2900 1")
 
 # SWPIPL raises IPL to 8, then MTPR_SIRR requests software interrupt 3.
 MASKED_INTERRUPT = """dep -l 900 35
@@ -136,13 +138,15 @@ exit 0
 if __name__ == "__main__":
     assert run("idle", WTINT)
     assert not run("noidle", WTINT)
-    for scheduler in (SCHEDULER62, SCHEDULER73, SCHEDULER73_89):
+    for scheduler in (SCHEDULER62, SCHEDULER73, SCHEDULER73_89_BNE, SCHEDULER73_89_BEQ):
         assert run("idle", scheduler)
         assert not run("noidle", scheduler)
         assert run("idle", scheduler + "\n" + MASKED_INTERRUPT, CHECK_DELIVERY)
-    for scheduler in (SCHEDULER73, SCHEDULER73_89):
+    for scheduler in (SCHEDULER73, SCHEDULER73_89_BNE, SCHEDULER73_89_BEQ):
         assert not run("idle", scheduler.replace("dep -l 1700 1", "dep -l 1700 0"))
-        assert not run("idle", scheduler.replace("a22e2900", "a22e2904"))
+        # Move the idle mask and its load together. The loop still runs,
+        # but the instruction sequence must no longer match.
+        assert not run("idle", scheduler.replace("1700", "1704"))
     # Changing the destination of a discarded register move preserves the
     # loop behavior but invalidates its scheduler signature.
     assert not run("idle", SCHEDULER62.replace("47ff0419", "47ff0418"))
