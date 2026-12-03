@@ -1731,6 +1731,7 @@ uint32 mikasa_irq_mask = 0;
 uint32 mikasa_irq_summary = 0;
 t_uint64 mikasa_hwrpb_pa = MIKASA_HWRPB_PA;
 t_uint64 mikasa_boot_l1_pt_pa = MIKASA_L1_PT_PA;
+static t_uint64 mikasa_sysboot_entry_ptbr;
 t_uint64 mikasa_boot_vptb_va = MIKASA_PT_SPACE_VA;
 t_uint64 mikasa_boot_image_pa = MIKASA_BOOT_IMAGE_PA;
 t_uint64 mikasa_boot_reserved_size = MIKASA_BOOT_RESERVED_SIZE;
@@ -47726,6 +47727,8 @@ static void mikasa_set_boot_state (MIKASA_BOOT_STATE state)
 {
 if (mikasa_boot_state == state)
     return;
+if (state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING)
+    mikasa_sysboot_entry_ptbr = mikasa_pal_ptbr;
 sim_debug (MIKASA_DBG_PAL, &mikasa_dev, "MIKASA boot state %s -> %s\n",
     mikasa_boot_state_name (mikasa_boot_state),
     mikasa_boot_state_name (state));
@@ -65455,11 +65458,11 @@ t_uint64 vptea;
 t_uint64 l1ptea, l2ptea, l3ptea;
 t_uint64 l1pte, l2pte;
 t_uint64 l1pt_pa;
-/* Console identity mappings are kernel-only bootstrap facilities. On a
-   less privileged access, preserve the page-table fault for OpenVMS. */
+/* Only the bootstrap address space owns the low console mappings.
+   Kernel loads on behalf of a process must fault on absent pages too. */
 t_bool process_va = mikasa_reference_boot_active && (va_sext == 0) &&
     (mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
-    (mikasa_pal_current_mode () != MODE_K);
+    (mikasa_pal_current_mode () != MODE_K || mikasa_pal_ptbr != mikasa_sysboot_entry_ptbr);
 uint32 exc = 0;
 TLBENT *tlbp;
 static uint32 sysptbr_walk_trace = 0;

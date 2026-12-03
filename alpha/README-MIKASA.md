@@ -439,6 +439,10 @@ Implemented:
     its login dialog in the simulator window. Left-click inside the window
     to capture the keyboard and mouse. Press Ctrl and the right Shift key
     together to release them.
+    To test a full session, sign in, open a DECterm and enter `SHOW TIME`.
+    A gray screen after authentication previously left `DECW$LOGINOUT`
+    retrying a kernel load from an absent process page. The PAL page-table
+    walk now restricts low bootstrap mappings to the SYSBOOT address space.
     To test the registers and framebuffer independently, run
     `python3 alpha/tests/mikasa_cirrus.py BIN/alpha`. Add
     `--screenshot scanout.bmp` in a graphical session to verify SDL output.
