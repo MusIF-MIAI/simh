@@ -57,10 +57,19 @@ $ WSSPLAY SYS$COMMON:[SYSHLP.EXAMPLES.DECW]BIKE-HORN.AU
 ```
 
 This diagnostic accesses the codec directly and needs exclusive use of
-the board. On the recovered FERMI image, V6.2 autoconfiguration did not
-create `AUA0:`. Manually connecting `SYS$MSBDRIVER` left the device offline.
-Applications using that driver still need working bus resource discovery.
-The original Motif DECsound on FERMI uses the older `SOA0:` interface.
+the board. On a FERMI V6.2 test boot, the full 225,942-frame DEC sample
+reached SDL in order. The capture included 0.768 seconds of extra silence
+across the 28-second clip. Programmed I/O depends on guest scheduling.
+
+For applications that use a device driver, `CLUE CONFIG` in SDA showed
+only the motherboard in EISA slot 0. Autoconfiguration did not create
+`AUA0:`. Manually connecting `SYS$MSBDRIVER` left it offline. OpenVMS
+versions before V7.1 also omit the ISA option ID from EISA bus structures,
+which complicates automatic driver selection. See the [OpenVMS System
+Manager's Manual](https://www.zx.net.nz/mirror/h30266.www3.hp.com/odl/vax/opsys/vmsos73/vmsos73/6017/6017pro_027.html).
+
+FERMI's original Motif DECsound uses the older `SOA0:` interface. Its
+`-play` command returned `%DIVA-E-ASSNFAIL` on the same test system.
 The host-side regression runs with `python3 alpha/tests/mikasa_wss.py` and
 checks the PCM delivered to SDL, DMA terminal count and the PIC interrupt.
 
