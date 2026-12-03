@@ -5,18 +5,67 @@
 
 #include "alpha_cirrus.h"
 #include "sim_video.h"
+#include "sim_fio.h"
 
 #define VRAM_BYTES (512u * 1024)
 #define VRAM_MASK (VRAM_BYTES - 1)
 #define WIDTH 800
 #define HEIGHT 600
+#define ROM_BASE 0xC0000u
+#define ROM_CAPACITY 65536u
 
+static uint8 option_rom[ROM_CAPACITY];
+static size_t rom_size;
 static uint8 vram[VRAM_BYTES];
 static uint8 seq[256], gfx[256], crtc[256], attr[32];
 static uint8 si, gi, ci, ai, misc, dac_mask, dac_mode;
 static uint8 dac[256][3], dac_read, dac_write, dac_component;
 static t_bool attr_data, attr_video, dirty, video_failed;
 static VID_DISPLAY *screen;
+
+t_stat cirrus_set_rom (UNIT *uptr, int32 val, CONST char *path, void *desc)
+{
+uint8 image[ROM_CAPACITY], sum = 0;
+FILE *file;
+size_t size, i;
+int extra, failed;
+
+if (path == NULL || *path == 0)
+    return SCPE_ARG;
+file = sim_fopen (path, "rb");
+if (!file)
+    return SCPE_OPENERR;
+size = sim_fread (image, 1, sizeof (image), file);
+extra = fgetc (file);
+failed = ferror (file);
+if (fclose (file) != 0 || failed)
+    return SCPE_IOERR;
+if (size < 512 || extra != EOF || image[0] != 0x55 || image[1] != 0xAA ||
+    (size_t) image[2] * 512 != size)
+    return sim_messagef (SCPE_FMT, "MIKASA: invalid VGA option ROM header or size\n");
+for (i = 0; i < size; ++i)
+    sum += image[i];
+if (sum)
+    return sim_messagef (SCPE_FMT, "MIKASA: invalid VGA option ROM checksum\n");
+memcpy (option_rom, image, size);
+rom_size = size;
+return SCPE_OK;
+}
+
+t_bool cirrus_rom_mapped (uint32 addr)
+{
+return addr >= ROM_BASE && addr - ROM_BASE < rom_size;
+}
+
+t_uint64 cirrus_rom_read (uint32 addr, uint32 bytes)
+{
+t_uint64 value = 0;
+uint32 i;
+for (i = 0; i < bytes; ++i)
+    value |= (t_uint64)(cirrus_rom_mapped (addr + i) ?
+        option_rom[addr + i - ROM_BASE] : 0xFF) << (8 * i);
+return value;
+}
 
 void cirrus_reset (void)
 {
@@ -52,7 +101,12 @@ switch (port) {
     case 0x3CE: return gi;
     case 0x3CF: return gi > 8 && seq[6] != 0x12 ? 0xFF : gfx[gi];
     case 0x3B4: case 0x3D4: return ci;
-    case 0x3B5: case 0x3D5: return ci > 0x18 && seq[6] != 0x12 ? 0xFF : crtc[ci];
+    case 0x3B5: case 0x3D5:
+        if (ci == 0x24)
+            return attr_data ? 0x80 : 0;
+        if (ci == 0x26)
+            return ai | (attr_video ? 0x20 : 0);
+        return ci > 0x18 && seq[6] != 0x12 ? 0xFF : crtc[ci];
     case 0x3C6: return dac_mask;
     case 0x3C7: return dac_mode;
     case 0x3C8: return dac_write;
@@ -98,7 +152,7 @@ switch (port) {
         break;
     case 0x3B4: case 0x3D4: ci = value; return;
     case 0x3B5: case 0x3D5:
-        if (ci != 0x27 && (ci <= 0x18 || seq[6] == 0x12))
+        if (ci != 0x24 && ci != 0x26 && ci != 0x27 && (ci <= 0x18 || seq[6] == 0x12))
             crtc[ci] = value;
         break;
     case 0x3C6: dac_mask = value; break;

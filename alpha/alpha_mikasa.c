@@ -3090,6 +3090,8 @@ MTAB mikasa_mod[] = {
     { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, "VGA", "VGA",
       &mikasa_set_vga, &mikasa_show_vga, NULL,
       "Select PCI probe (ENABLED), on-board CIRRUS5422 or DISABLED" },
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, NULL, "VGAROM",
+      &cirrus_set_rom, NULL, NULL, "Load the Cirrus ISA video BIOS at C0000" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_NC, 0, "HALT", "HALT",
       &mikasa_set_halt, NULL, NULL,
       "Set the Mikasa front-panel Halt switch IN or OUT" },
@@ -9744,6 +9746,10 @@ uint32 mode = (uint32) ((off >> 3) & 3);
 uint32 reg;
 uint32 val;
 
+if (mikasa_vga_model == VGA_GD5422 && cirrus_rom_mapped (addr)) {
+    uint32 lane = lnt == L_BYTE ? 0 : (addr & 3);
+    return cirrus_rom_read (addr, mode + 1) << (8 * lane);
+    }
 if (mikasa_vga_model == VGA_GD5422 && cirrus_vram_offset (addr, &reg)) {
     /* Sparse byte and word cycles occupy their PCI byte lanes on the CPU bus. */
     uint32 lane = lnt == L_BYTE ? 0 : (addr & 3);
@@ -9814,6 +9820,8 @@ uint32 mode = (uint32) ((off >> 3) & 3);
 uint32 reg;
 uint32 data;
 
+if (mikasa_vga_model == VGA_GD5422 && cirrus_rom_mapped (addr))
+    return;
 if (mikasa_vga_model == VGA_GD5422 && cirrus_vram_offset (addr, &reg)) {
     /* Sparse byte and word cycles occupy their PCI byte lanes on the CPU bus. */
     uint32 lane = lnt == L_BYTE ? 0 : (addr & 3);
@@ -9891,6 +9899,8 @@ static t_uint64 mikasa_pci_dense_mem_read (t_uint64 pa, uint32 lnt)
 uint32 addr = (uint32) (pa - MIKASA_APECS_PCI_DENSE);
 uint32 reg;
 
+if (mikasa_vga_model == VGA_GD5422 && cirrus_rom_mapped (addr))
+    return cirrus_rom_read (addr, 1u << lnt);
 if (mikasa_vga_model == VGA_GD5422 && cirrus_vram_offset (addr, &reg))
     return cirrus_vram_read (reg, 1u << lnt);
 if (mikasa_ncr_bar_reg (addr, 0x14, 0xFFFFFFFFu, &reg))
@@ -9910,6 +9920,8 @@ static void mikasa_pci_dense_mem_write (t_uint64 pa, t_uint64 val,
 uint32 addr = (uint32) (pa - MIKASA_APECS_PCI_DENSE);
 uint32 reg;
 
+if (mikasa_vga_model == VGA_GD5422 && cirrus_rom_mapped (addr))
+    return;
 if (mikasa_vga_model == VGA_GD5422 && cirrus_vram_offset (addr, &reg)) {
     cirrus_vram_write (reg, 1u << lnt, val);
     return;

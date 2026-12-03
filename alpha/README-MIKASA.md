@@ -404,18 +404,31 @@ Implemented:
     counter behavior.
   - `SET MIKASA NVRAM=<path>` loads or creates a 128-byte MC146818-compatible
     RTC/NVRAM image. RTC writes are persisted immediately when this is set.
-  - To try FERMI's on-board EISA Cirrus GD5422, place
-    `SET MIKASA VGA=CIRRUS5422` before `BOOT CPU`. Use `SHOW MIKASA VGA`
-    to check the selection. `VGA=ENABLED` selects the default PCI probe
-    device in slot 2. `VGA=DISABLED` removes both options.
+  - For FERMI's on-board Cirrus GD5422, add these lines before `BOOT CPU`:
+
+    ```text
+    SET MIKASA VGA=CIRRUS5422
+    SET MIKASA VGAROM=../firmware/as1000/cirrus-gd5422-v100d.rom
+    ```
+
+    Supply a separate ISA GD5422 video BIOS in linear byte order. SRM reads
+    it at C0000 and runs its initialization code before booting OpenVMS.
+    FERMI V6.2 probes the chip ID through extended register CR27, which is
+    locked at power-on. The tested 32 KiB v1.00d ROM has SHA-256
+    `d341111018be78ef290463d05201883d12e502f5ac1e2128f6c12582c3d1dbc0`.
+    The [Boca Research card dump](https://www.wafflenet.com/bios.html)
+    stores even bytes in the first half and odd bytes in the second.
+    Interleave the halves before loading it. `SHOW MIKASA VGA` reports the
+    selected adapter. `VGA=ENABLED` selects the PCI probe device in slot 2,
+    and `VGA=DISABLED` disables video.
   - The GD5422 models 512 KiB of video RAM, linear and banked packed-pixel
     access, and a 256-entry DAC. In an SDL build a window opens when the
     guest programs 800×600 at 8 bits per pixel and enables the display.
     The serial console remains available. Text, planar graphics and local
     keyboard/mouse input are outside the current implementation.
-    A serial FERMI V6.2 boot lists `GQA0:` offline. Its startup procedure
-    `DECW$SPECIAL_AS1000_CIRRUS.COM` connects `SYS$GQEDRIVER` and checks
-    device availability before configuring the local display server.
+    At the serial SRM prompt, enter `BOOT DKA0`. During a normal FERMI V6.2
+    startup, `SYS$GQEDRIVER` brings `GQA0:` online and DECwindows draws
+    its login dialog in the simulator window.
     To test the registers and framebuffer independently, run
     `python3 alpha/tests/mikasa_cirrus.py BIN/alpha`. Add
     `--screenshot scanout.bmp` in a graphical session to verify SDL output.

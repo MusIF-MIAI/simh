@@ -35,6 +35,12 @@ def main():
     def sparse(addr, mode):
         return 0x200000000 + addr * 32 + mode * 8
 
+    commands.append("set mikasa VGAROM=test.rom")
+    check(sparse(0xC0000, 1), 0xAA55)
+    check(sparse(0xC0002, 0), 0x010000)
+    store(sparse(0xC0000, 3), 0)
+    store(0x3000C0000, 0)
+    check(0x3000C0000, 0x01AA55)           # option ROM is read-only on both buses
     check(io(0xC80) + 24, 0x0050A310)
     out(0x3D4, 0x27)
     check(io(0x3D5), 0xFF00)                # locked extended registers
@@ -42,6 +48,15 @@ def main():
     check(io(0x3D5), 0x8C00)
     indexed(0x3D4, 0x27, 0xFF)
     check(io(0x3D5), 0x8C00)                # read-only chip ID
+
+    out(0x3C0, 0x32)                         # enable video and select AR12
+    indexed(0x3D4, 0x24, 0)                # writes do not alter the toggle
+    check(io(0x3D5), 0x8000)
+    indexed(0x3D4, 0x26, 0)
+    check(io(0x3D5), 0x3200)
+    out(0x3C0, 0x0F)
+    out(0x3D4, 0x24)
+    check(io(0x3D5), 0)
 
     indexed(0x3C4, 7, 0x11)                # 8bpp, linear window at ISA 1 MiB
     store(sparse(0x100000, 3), 0x11223344)
@@ -81,6 +96,9 @@ def main():
                          "screenshot scanout.bmp"))
     commands.append("exit 0")
     with tempfile.TemporaryDirectory() as work:
+        rom = bytearray(512)
+        rom[:3] = bytes((0x55, 0xAA, 1))   # one block, zero checksum
+        (Path(work) / "test.rom").write_bytes(rom)
         script = Path(work) / "cirrus.ini"
         script.write_text("\n".join(commands) + "\n")
         result = subprocess.run([args.sim.resolve(), script], capture_output=True,
