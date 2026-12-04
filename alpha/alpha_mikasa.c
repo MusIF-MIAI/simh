@@ -7463,7 +7463,7 @@ mikasa_ncr_transaction.status = status;
 return;
 }
 
-static t_bool mikasa_ncr_do_msg_out (uint32 *dsp, uint32 dsa)
+static t_bool mikasa_ncr_do_msg_out (uint32 *dsp, uint32 dsa, t_bool *stopped)
 {
 MIKASA_NCR_SCRIPT_SCAN scan;
 MIKASA_NCR_DMA_LIST *msg = &scan.moves;
@@ -7471,9 +7471,21 @@ uint8 buf[64];
 uint32 len;
 uint32 off = 0;
 
-if (!mikasa_ncr_scan_script (*dsp, dsa, MIKASA_NCR_PHASE_MSG_OUT, FALSE,
-    FALSE, 0, &scan) || !scan.phase_next_valid)
+*stopped = FALSE;
+if (!(mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] & MIKASA_NCR_BUS_ATN))
     return TRUE;
+/* The register operations and DMA copies between SELECT and MESSAGE OUT
+   belong to the running script. They may install the next command's DSA. */
+if (!mikasa_ncr_scan_script (*dsp, dsa, MIKASA_NCR_PHASE_MSG_OUT, TRUE,
+    FALSE, 0, &scan))
+    return FALSE;
+if (!scan.phase_next_valid) {
+    if (scan.any_int_valid)
+        mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, scan.any_int_dsps);
+    *stopped = TRUE;
+    return scan.any_int_valid || mikasa_ncr_wait_reselect ||
+        (mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] & MIKASA_NCR_ISTAT_DIP);
+    }
 *dsp = scan.phase_next_dsp;
 len = (msg->bytes > sizeof (buf)) ? sizeof (buf) : msg->bytes;
 if ((len != 0) && !mikasa_ncr_read_dma_list_offset (msg, 0, buf, len))
@@ -8638,6 +8650,7 @@ uint32 cmd_next_dsp;
 uint32 target;
 MIKASA_NCR_SCRIPT_SCAN cmd_scan;
 uint8 cdb[16];
+t_bool stopped;
 
 /* Execute the prefix once. Register operations and DMA copies are visible
    even when the script stops at an interrupt or WAIT before selecting. */
@@ -8673,11 +8686,13 @@ dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSP);
 mikasa_ncr_begin_transaction (dsp, dsa, target);
 mikasa_ncr_set_connected (TRUE);
 mikasa_ncr_set_sip (MIKASA_NCR_SIST0_CMP, 0);
-if (!mikasa_ncr_do_msg_out (&dsp, dsa)) {
+if (!mikasa_ncr_do_msg_out (&dsp, dsa, &stopped)) {
     mikasa_ncr_clear_transaction ();
     mikasa_ncr_set_connected (FALSE);
     return FALSE;
     }
+if (stopped)
+    return TRUE;
 if (!mikasa_ncr_scan_script (dsp, dsa, MIKASA_NCR_PHASE_CMD, TRUE, FALSE,
     0, &cmd_scan)) {
     mikasa_ncr_clear_transaction ();
