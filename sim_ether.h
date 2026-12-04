@@ -317,6 +317,7 @@ struct eth_device {
   pthread_mutex_t     lock;
   pthread_t     reader_thread;                          /* Reader Thread Id */
   pthread_t     writer_thread;                          /* Writer Thread Id */
+  t_bool              stopping;                         /* Protected by writer_lock */
   pthread_mutex_t     writer_lock;
   pthread_mutex_t     self_lock;
   pthread_cond_t      writer_cond;
@@ -414,7 +415,7 @@ extern const ETH_MAC eth_mac_bcast;
  * and memcpy will copy from somewhere other than the first byte of the source MAC
  * address.
  */
-static inline void eth_copy_mac(ETH_MAC dst, const ETH_MAC src)
+static SIM_INLINE void eth_copy_mac(ETH_MAC dst, const ETH_MAC src)
 {
   memcpy(dst, src, sizeof(ETH_MAC));
 }
@@ -422,7 +423,7 @@ static inline void eth_copy_mac(ETH_MAC dst, const ETH_MAC src)
 /* Type-enforcing MAC comparison function. Helps to avoid subtle memcmp() issues
  * (see above).
  */
-static inline int eth_mac_cmp(const ETH_MAC a, const ETH_MAC b)
+static SIM_INLINE int eth_mac_cmp(const ETH_MAC a, const ETH_MAC b)
 {
   return memcmp(a, b, sizeof(ETH_MAC));
 }

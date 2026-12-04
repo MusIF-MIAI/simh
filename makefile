@@ -172,13 +172,13 @@ ifneq (3,${SIM_MAJOR})
   ifneq (,$(or $(findstring pdp6,${MAKECMDGOALS}),$(findstring pdp10-ka,${MAKECMDGOALS}),$(findstring pdp10-ki,${MAKECMDGOALS})))
     VIDEO_USEFUL = true
   endif
-  # building the AltairZ80 could use video support
-  ifneq (,$(findstring altairz80,${MAKECMDGOALS}))
+  # The AltairZ80 and Mikasa Alpha have optional graphics.
+  ifneq (,$(findstring altairz80,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS}))
     VIDEO_USEFUL = true
   endif
 endif
-# building the SEL32 networking can be used
-ifneq (,$(findstring sel32,${MAKECMDGOALS}))
+# SEL32 and Alpha can use networking support
+ifneq (,$(findstring sel32,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
 endif
 # building the PDP-7 needs video support
@@ -611,14 +611,37 @@ ifeq (${WIN32},)  #*nix Environments (&& cygwin)
       LIBEXT = $(LIBEXTSAVE)
     endif
   endif
-  # Find PCRE RegEx library.
-  ifneq (,$(call find_include,pcre))
-    ifneq (,$(call find_lib,pcre))
-      OS_CCDEFS += -DHAVE_PCRE_H
-      OS_LDFLAGS += -lpcre
-      $(info using libpcre: $(call find_lib,pcre) $(call find_include,pcre))
-      ifeq ($(LD_SEARCH_NEEDED),$(call need_search,pcre))
-        OS_LDFLAGS += -L$(dir $(call find_lib,pcre))
+  FALLBACK_PCRE=yes
+  # Find the PCRE2 RegEx library
+  ifneq (,$(call find_include,pcre2))
+    PCRE2_LIB=pcre2-8
+    ifneq (,$(call find_lib,${PCRE2_LIB}))
+      OS_CCDEFS += -DHAVE_PCRE2_H
+      ifeq ($(LD_SEARCH_NEEDED),$(call need_search,${PCRE2_LIB}))
+	PCRE2_LIBPATH = $(dir $(call find_lib,${PCRE2_LIB}))
+	ifneq (,${PCRE2_LIBPATH})
+	  OS_LDFLAGS += -L${PCRE2_LIBPATH}
+	endif
+      endif
+      OS_LDFLAGS += -l${PCRE2_LIB}
+      $(info using libpcre2-8: $(call find_lib,${PCRE2_LIB}) $(call find_include,pcre2))
+      FALLBACK_PCRE=
+    endif
+  endif
+  ifneq ($(FALLBACK_PCRE),)
+    $(info *** Info *** PCRE2 not detected, falling back to PCRE)
+  endif
+  # Find PCRE RegEx library, either because we didn't want PCRE2 or we didn't
+  # find PCRE2.
+  ifneq (${FALLBACK_PCRE},)
+    ifneq (,$(call find_include,pcre))
+      ifneq (,$(call find_lib,pcre))
+	OS_CCDEFS += -DHAVE_PCRE_H
+	OS_LDFLAGS += -lpcre
+        $(info using libpcre: $(call find_lib,pcre) $(call find_include,pcre))
+	ifeq ($(LD_SEARCH_NEEDED),$(call need_search,pcre))
+	  OS_LDFLAGS += -L$(dir $(call find_lib,pcre))
+	endif
       endif
     endif
   endif
@@ -2196,12 +2219,14 @@ CDC1700_OPT = -I ${CDC1700D}
 ###
 
 ALPHAD = ${SIMHD}/alpha
-ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c \
-    ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev5_pal.c \
+ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c ${ALPHAD}/alpha_cirrus.c \
+    ${ALPHAD}/alpha_dka.c \
+    ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev4_ipr.c ${ALPHAD}/alpha_ev4_pal.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
     ${ALPHAD}/alpha_fpv.c ${ALPHAD}/alpha_io.c \
-    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
-ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64
+    ${ALPHAD}/alpha_m300x.c ${ALPHAD}/alpha_mikasa.c ${ALPHAD}/alpha_mikasa_eisa.c ${ALPHAD}/alpha_mikasa_eth.c ${ALPHAD}/alpha_mikasa_keyboard.c \
+    ${ALPHAD}/alpha_mikasa_mouse.c ${ALPHAD}/alpha_wss.c ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
+ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 -DUSE_SIM_VIDEO ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS}
 
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
@@ -2875,9 +2900,9 @@ endif
 
 alpha : ${BIN}alpha${EXE}
 
-${BIN}alpha${EXE} : ${ALPHA} ${SIM}
+${BIN}alpha${EXE} : ${ALPHA} ${SIM} ${SCSI} ${ALPHAD}/alpha_mikasa_pal_layout.h ${ALPHAD}/alpha_mikasa_eisa.h ${ALPHAD}/alpha_mikasa_eth.h ${ALPHAD}/alpha_mikasa_keyboard.h ${ALPHAD}/alpha_mikasa_mouse.h makefile
 	${MKDIRBIN}
-	${CC} ${ALPHA} ${SIM} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
+	${CC} ${ALPHA} ${SIM} ${SCSI} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
 ifneq (,$(call find_test,${ALPHAD},alpha))
 	$@ $(call find_test,${ALPHAD},alpha) ${TEST_ARG}
 endif
