@@ -86,6 +86,7 @@ uint32 mm_exc (uint32 macc);
 void tlb_inval (TLBENT *tlbp);
 t_stat itlb_reset (void);
 t_stat dtlb_reset (void);
+static t_bool tlb_precedes (const TLBENT *a, const TLBENT *b);
 static void tlb_sort (TLBENT *entries, uint32 count);
 t_stat tlb_reset (DEVICE *dptr);
 
@@ -375,6 +376,38 @@ while (lo <= hi);
 return NULL;
 }
 
+/* Move the refilled slot to its sorted position. Entries with identical
+   keys keep their previous order, including the slot being moved. */
+static TLBENT *tlb_reinsert (TLBENT *entries, uint32 count, uint32 pos)
+{
+TLBENT entry = entries[pos];
+uint32 dest = pos;
+
+while (dest && tlb_precedes (&entry, &entries[dest - 1]))
+    --dest;
+if (dest < pos)
+    memmove (&entries[dest + 1], &entries[dest], (pos - dest) * sizeof entry);
+else {
+    while (dest + 1 < count && tlb_precedes (&entries[dest + 1], &entry))
+        ++dest;
+    if (dest > pos)
+        memmove (&entries[pos], &entries[pos + 1], (dest - pos) * sizeof entry);
+    }
+entries[dest] = entry;
+
+/* Raw SCP deposits and platform invalidations can also change the order. */
+for (uint32 i = 1; i < count; ++i) {
+    if (tlb_precedes (&entries[i], &entries[i - 1])) {
+        tlb_sort (entries, count);
+        for (i = 0; i < count; ++i)
+            if (entries[i].idx == entry.idx)
+                return &entries[i];
+        ABORT (-SCPE_IERR);
+        }
+    }
+return &entries[dest];
+}
+
 /* Load TLB entry at NLU pointer, advance NLU pointer */
 
 TLBENT *itlb_load (uint32 vpn, t_uint64 l3pte)
@@ -384,7 +417,6 @@ uint32 i, gh;
 for (i = 0; i < ITLB_SIZE; i++) {
     if (itlb[i].idx == itlb_nlu) {
         TLBENT *tlbp = itlb + i;
-        uint32 slot = tlbp->idx;
         itlb_nlu = itlb_nlu + 1;
         if (itlb_nlu >= ITLB_SIZE) itlb_nlu = 0;
         tlbp->tag = vpn;
@@ -396,12 +428,7 @@ for (i = 0; i < ITLB_SIZE; i++) {
         tlbp->tag &= ~(uint32) tlbp->gh_mask;
         tlbp->pfn &= ~(uint32) tlbp->gh_mask;
         tlb_inval (&i_mini_tlb);
-        tlb_sort (itlb, ITLB_SIZE);
-        /* Sorting moves the entry; find the hardware slot just loaded. */
-        for (i = 0; i < ITLB_SIZE; i++) {
-            if (itlb[i].idx == slot) return &itlb[i];
-            }
-        break;
+        return tlb_reinsert (itlb, ITLB_SIZE, i);
         }
     }
 fprintf (stderr, "%%ITLB entry not found, itlb_nlu = %d\n", itlb_nlu);
@@ -417,7 +444,6 @@ uint32 i, gh;
 for (i = 0; i < DTLB_SIZE; i++) {
     if (dtlb[i].idx == dtlb_nlu) {
         TLBENT *tlbp = dtlb + i;
-        uint32 slot = tlbp->idx;
         dtlb_nlu = dtlb_nlu + 1;
         if (dtlb_nlu >= DTLB_SIZE) dtlb_nlu = 0;
         tlbp->tag = vpn;
@@ -441,12 +467,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
             mikasa_spt_tail_trace++;
             }
         tlb_inval (&d_mini_tlb);
-        tlb_sort (dtlb, DTLB_SIZE);
-        /* Sorting moves the entry; find the hardware slot just loaded. */
-        for (i = 0; i < DTLB_SIZE; i++) {
-            if (dtlb[i].idx == slot) return &dtlb[i];
-            }
-        break;
+        return tlb_reinsert (dtlb, DTLB_SIZE, i);
         }
     }
 fprintf (stderr, "%%DTLB entry not found, dtlb_nlu = %d\n", dtlb_nlu);

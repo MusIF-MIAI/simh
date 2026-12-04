@@ -87,6 +87,26 @@ static void check_dtb_victim (t_bool round_robin)
     assert ((dtlb_lookup (1) != NULL) == round_robin);
 }
 
+/* SCP can change a tag in place between refills. The next refill must
+   restore lookup order and return the slot selected by PAL. */
+static void check_refill_after_deposit (void)
+{
+    extern TLBENT dtlb[];
+    t_uint64 pte = PTE_V | PTE_KRE;
+    TLBENT *loaded;
+
+    tlb_reset (NULL);
+    dtlb_set_asn (0);
+    dtlb_load (1, pte);
+    dtlb_load (2, pte);
+    dtlb_load (3, pte);
+    dtlb[0].tag = 6;
+    loaded = dtlb_load (4, pte);
+    assert (loaded->idx == 3 && loaded->tag == 4);
+    assert (dtlb_lookup (1) == NULL);
+    assert (dtlb_lookup (2) && dtlb_lookup (3) && dtlb_lookup (6));
+}
+
 int main (void)
 {
     cpu_model = ALPHA_MODEL_MIKASA_4_266;
@@ -99,5 +119,6 @@ int main (void)
     check_dtb_retry ();
     check_dtb_victim (FALSE);
     check_dtb_victim (TRUE);
+    check_refill_after_deposit ();
     return 0;
 }
