@@ -67686,6 +67686,55 @@ sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
 return STOP_HALT;
 }
 
+/* OSF/1 HWPCB layout differs from the OpenVMS PCB, including the
+ * locations of the page table root and the cycle counter offset. */
+static t_stat mikasa_pal_switch_to_osf (void)
+{
+t_uint64 pcbb = R[18];
+t_uint64 pfn;
+uint32 asn;
+uint32 fen;
+
+if ((R[17] & 3) || (pcbb & 7) ||
+    !mikasa_pal_valid_phys (pcbb, 64))
+    ABORT (EXC_RSVO);
+pfn = ReadPQ (pcbb + 16);
+if (pfn >= (MEMSIZE >> VA_N_OFF))
+    ABORT (EXC_RSVO);
+
+pal_type = PAL_UNIX;
+mikasa_pal_pcbb = pcbb;
+mikasa_pal_ptbr = mikasa_pal_ptbr_from_pfn (pfn);
+mikasa_pal_store_stack (MODE_K, ReadPQ (pcbb));
+mikasa_pal_store_stack (MODE_U, ReadPQ (pcbb + 8));
+SP = mikasa_pal_stkp[MODE_K];
+pcc_h = (ReadPL (pcbb + 24) - pcc_l) & M32;
+asn = ReadPL (pcbb + 28) & M16;
+mikasa_pal_thread = ReadPQ (pcbb + 32);
+fen = ReadPL (pcbb + 40) & 1;
+/* Alpha Architecture Reference Manual, Table 27-3. */
+mikasa_pal_ps = 0;
+mikasa_pal_mces = 0;
+mikasa_pal_set_mode (MODE_K, 7);
+mikasa_pal_init_paltemp_regs ();
+mikasa_pal_init_ipr_shadows ();
+ev4_write_icsr (mikasa_pal_pcbb_icsr (ev5_icsr, asn, fen));
+itlb_set_asn (asn);
+dtlb_set_asn (asn);
+mikasa_pal_set_paltemp_raw (2, ev5_icsr);
+mikasa_pal_set_paltemp_raw (31, pcbb);
+mikasa_pal_set_vptptr (R[19]);
+tlb_ia (TLB_CI | TLB_CD | TLB_CA);
+mikasa_pal_mark_pal_swapped ();
+mikasa_srm_os_handoff = TRUE;
+dmapen = 1;
+pal_mode = ev4_state.pal_mode = 0;
+lock_flag = 0;
+mikasa_pal_set_pc (R[17]);
+R[0] = 0;
+return SCPE_OK;
+}
+
 static t_stat mikasa_pal_swppal (void)
 {
 t_stat r;
@@ -67699,7 +67748,9 @@ sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
     (unsigned long long) PC, pal_mode);
 
 if ((R[16] != 0) && (R[16] <= 255)) {
-    R[0] = (R[16] == PAL_UNIX) ? 2 : 1;
+    if (R[16] == PAL_UNIX)
+        return mikasa_pal_switch_to_osf ();
+    R[0] = 1;
     return SCPE_OK;
     }
 if (mikasa_srm_os_handoff && !mikasa_direct_apb) {
