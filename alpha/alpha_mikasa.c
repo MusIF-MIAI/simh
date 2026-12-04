@@ -41744,8 +41744,7 @@ if ((trace_count >= 512) ||
     !mikasa_va_in_range (PC, 0xFFFFFFFF8200E000ULL, 0x2000u) &&
     !mikasa_va_in_range (PC, 0xFFFFFFFF82024000ULL, 0x1200u) &&
     ((R[27] & M64) != 0xFFFFFFFF812A69D0ULL) &&
-    ((R[26] & M64) != 0xFFFFFFFF874C5D38ULL)) ||
-    (getenv ("MIKASA_TRACE_MMG_ALLOC") == NULL))
+    ((R[26] & M64) != 0xFFFFFFFF874C5D38ULL)))
     return;
 
 sim_printf (

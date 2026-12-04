@@ -140,9 +140,11 @@ static t_bool trace_spm_stable_phys_write;
 static t_bool trace_cpu_npp_write;
 static t_bool trace_spm_acv_write;
 static t_bool trace_write_watches;
+static t_bool trace_mmg_alloc;
 
 void mikasa_refresh_mmu_trace_flags (void)
 {
+trace_mmg_alloc = getenv ("MIKASA_TRACE_MMG_ALLOC") != NULL;
 trace_sync_lock_write = getenv ("MIKASA_TRACE_SYNC_LOCK_WRITE") != NULL;
 trace_spm_pdsc_write = getenv ("MIKASA_TRACE_SPM_PDSC_WRITE") != NULL;
 trace_spm_stable_phys_write = getenv ("MIKASA_TRACE_SPM_STABLE_PHYS_WRITE") != NULL;
@@ -987,7 +989,7 @@ if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
         (unsigned long long) R[29], (unsigned long long) R[30]);
     mikasa_execinit_acv_readl_trace++;
     }
-if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
+if (cpu_model == ALPHA_PLATFORM_MIKASA && !mikasa_reference_boot_active)
     mikasa_sysboot_materialize_allocmap_pointer (va, pa, sizeof (uint32));
 if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
     (PC >= 0xFFFFFFFF87C4AEA0ULL) &&
@@ -1154,12 +1156,11 @@ if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
         (unsigned long long) R[29], (unsigned long long) R[30]);
     mikasa_exec_init_iomap_readl_trace++;
     }
-		if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-		    mikasa_trace_exec_init_boot_output_read ("ReadL", va, raw_pa, pa, dat,
-		        sizeof (uint32));
-		if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-		    mikasa_trace_system_primitives_alloc_pfn_data_read ("ReadL",
-		        va, raw_pa, pa, dat, sizeof (uint32));
+if (cpu_model == ALPHA_PLATFORM_MIKASA && sim_deb && (mikasa_dev.dctrl & MIKASA_DBG_BOOT))
+    mikasa_trace_exec_init_boot_output_read ("ReadL", va, raw_pa, pa, dat, sizeof (uint32));
+if (trace_mmg_alloc && cpu_model == ALPHA_PLATFORM_MIKASA)
+    mikasa_trace_system_primitives_alloc_pfn_data_read ("ReadL", va, raw_pa, pa, dat,
+        sizeof (uint32));
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 	    (mikasa_nospts_vpt_readl_trace < 256) &&
 	    mikasa_cached_env_flag (&mikasa_env_trace_nospts,
@@ -1218,7 +1219,7 @@ raw_pa = pa;
 mikasa_sysboot_redirect_data (va, &pa);
 dat = ReadPQ (pa);
 phys_dat = dat;
-	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
+	if ((cpu_model == ALPHA_PLATFORM_MIKASA) && !mikasa_reference_boot_active &&
 	    mikasa_sysboot_read_shadow_descriptor (PC, va, dat, &shadow_dat)) {
 	    dat = shadow_dat;
 	    shadow_applied = TRUE;
@@ -1322,12 +1323,11 @@ phys_dat = dat;
 	        (unsigned long long) R[26], (unsigned long long) R[27],
 	        (unsigned long long) R[30], dmapen, dtlb_spage, dtlb_cm);
 	    }
-			if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-			    mikasa_trace_exec_init_boot_output_read ("ReadQ", va, raw_pa, pa, dat,
-			        sizeof (t_uint64));
-			if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
-			    mikasa_trace_system_primitives_alloc_pfn_data_read ("ReadQ",
-			        va, raw_pa, pa, dat, sizeof (t_uint64));
+if (cpu_model == ALPHA_PLATFORM_MIKASA && sim_deb && (mikasa_dev.dctrl & MIKASA_DBG_BOOT))
+    mikasa_trace_exec_init_boot_output_read ("ReadQ", va, raw_pa, pa, dat, sizeof (t_uint64));
+if (trace_mmg_alloc && cpu_model == ALPHA_PLATFORM_MIKASA)
+    mikasa_trace_system_primitives_alloc_pfn_data_read ("ReadQ", va, raw_pa, pa, dat,
+        sizeof (t_uint64));
 if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
     sim_deb && (mikasa_dev.dctrl & MIKASA_DBG_BOOT) &&
     (mikasa_opdriver_cell_readq_trace < 128) &&
