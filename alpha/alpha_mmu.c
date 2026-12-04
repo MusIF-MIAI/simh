@@ -126,17 +126,31 @@ static uint32 mikasa_ldr_free_pt_write_trace = 0;
 static uint32 mikasa_cpu_npp_write_trace = 0;
 static t_uint64 mikasa_spm_stable_watch_base = 0;
 static t_uint64 mikasa_spm_stable_watch_limit = 0;
-static int mikasa_env_trace_spm_pdsc_write = -1;
-static int mikasa_env_trace_spm_stable_phys_write = -1;
 static int mikasa_env_trace_ldr_free_pt_write = -1;
-static int mikasa_env_trace_sync_lock_write = -1;
 static int mikasa_env_trace_nospts = -1;
 static int mikasa_env_trace_nospts_lowwrite = -1;
 static int mikasa_env_trace_execinit_initcall = -1;
 static int mikasa_env_trace_pal_stop = -1;
 static int mikasa_env_trace_nospts_final = -1;
-static int mikasa_env_trace_cpu_npp_write = -1;
 static uint32 mikasa_spm_acv_write_watch_trace = 0;
+
+static t_bool trace_sync_lock_write;
+static t_bool trace_spm_pdsc_write;
+static t_bool trace_spm_stable_phys_write;
+static t_bool trace_cpu_npp_write;
+static t_bool trace_spm_acv_write;
+static t_bool trace_write_watches;
+
+void mikasa_refresh_mmu_trace_flags (void)
+{
+trace_sync_lock_write = getenv ("MIKASA_TRACE_SYNC_LOCK_WRITE") != NULL;
+trace_spm_pdsc_write = getenv ("MIKASA_TRACE_SPM_PDSC_WRITE") != NULL;
+trace_spm_stable_phys_write = getenv ("MIKASA_TRACE_SPM_STABLE_PHYS_WRITE") != NULL;
+trace_cpu_npp_write = getenv ("MIKASA_TRACE_CPU_NPP_WRITE") != NULL;
+trace_spm_acv_write = getenv ("MIKASA_TRACE_SPM_ACV_WRITE") != NULL;
+trace_write_watches = trace_sync_lock_write || trace_spm_pdsc_write ||
+    trace_spm_stable_phys_write || trace_cpu_npp_write || trace_spm_acv_write;
+}
 
 static t_bool mikasa_cached_env_flag (int *cache, const char *name)
 {
@@ -176,7 +190,7 @@ t_bool target_zero_watch;
 t_bool target_match;
 
 if ((cpu_model != ALPHA_MODEL_MIKASA_4_266) ||
-    (mikasa_spm_acv_write_watch_trace >= 512))
+    !trace_spm_acv_write || (mikasa_spm_acv_write_watch_trace >= 512))
     return;
 target_watch = mikasa_trace_range_overlap (0x0000000001008058ULL,
     0x0000000001008060ULL, pa, size) ||
@@ -200,8 +214,7 @@ target_zero_watch = mikasa_trace_range_overlap (0x00000000001A5380ULL,
     0xFFFFFFFF812A5390ULL, va, size);
 target_match = target_watch && ((dat != 0) || target_zero_watch);
 pte_watch = (size == sizeof (t_uint64)) && mikasa_spm_acv_watch_pte (dat, &pte_pa);
-if ((!target_match && !pte_watch) ||
-    (getenv ("MIKASA_TRACE_SPM_ACV_WRITE") == NULL))
+if (!target_match && !pte_watch)
     return;
 if (getenv ("MIKASA_TRACE_SPM_ACV_PTEWRITE") == NULL) {
     if (!target_match)
@@ -292,8 +305,7 @@ t_uint64 qpa = pa & ~((t_uint64) 7);
 
 if ((cpu_model != ALPHA_MODEL_MIKASA_4_266) ||
     (mikasa_cpu_npp_write_trace >= 4096) ||
-    !mikasa_cached_env_flag (&mikasa_env_trace_cpu_npp_write,
-    "MIKASA_TRACE_CPU_NPP_WRITE") ||
+    !trace_cpu_npp_write ||
     !sim_deb || ((mikasa_dev.dctrl & MIKASA_DBG_BOOT) == 0))
     return;
 if (!mikasa_cpu_npp_write_match (va, size) &&
@@ -354,11 +366,8 @@ t_bool trace_stable;
 if ((cpu_model != ALPHA_MODEL_MIKASA_4_266) ||
     (mikasa_spm_pdsc_write_trace >= 1024))
     return;
-trace_pdsc = mikasa_cached_env_flag (&mikasa_env_trace_spm_pdsc_write,
-    "MIKASA_TRACE_SPM_PDSC_WRITE");
-trace_stable = mikasa_cached_env_flag (
-    &mikasa_env_trace_spm_stable_phys_write,
-    "MIKASA_TRACE_SPM_STABLE_PHYS_WRITE");
+trace_pdsc = trace_spm_pdsc_write;
+trace_stable = trace_spm_stable_phys_write;
 if (!trace_pdsc && !trace_stable)
     return;
 match = (trace_pdsc &&
@@ -454,8 +463,7 @@ const t_uint64 scrub = 0xEFEFEFEFEFEFEFEFULL;
 
 if ((cpu_model != ALPHA_MODEL_MIKASA_4_266) ||
     (mikasa_sync_lock_write_trace >= 512) ||
-    !mikasa_cached_env_flag (&mikasa_env_trace_sync_lock_write,
-    "MIKASA_TRACE_SYNC_LOCK_WRITE"))
+    !trace_sync_lock_write)
     return;
 if (!(((va <= target_va) && ((va + size) > target_va)) ||
       ((pa <= target_pa) && ((pa + size) > target_pa)) ||
@@ -485,6 +493,14 @@ sim_printf (
     (unsigned long long) R[29], (unsigned long long) R[30]);
 mikasa_sync_lock_write_trace++;
 return;
+}
+
+static void mikasa_trace_write_watches (const char *op, t_uint64 va,
+    t_uint64 raw_pa, t_uint64 pa, t_uint64 dat, uint32 size)
+{
+mikasa_trace_sync_lock_write (op, va, raw_pa, pa, dat, size);
+mikasa_trace_spm_pdsc_write (op, va, raw_pa, pa, dat, size);
+mikasa_trace_cpu_npp_write (op, va, raw_pa, pa, dat, size);
 }
 
 static void mikasa_trace_nospts_pt_write (const char *op, t_uint64 pa,
@@ -1545,11 +1561,10 @@ if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 	    mikasa_protect_sysboot_low_alias_write (va, pa, sizeof (uint8), dat))
 	    return;
-	mikasa_trace_sync_lock_write ("WriteB", va, raw_pa, pa, dat, sizeof (uint8));
-	mikasa_trace_spm_pdsc_write ("WriteB", va, raw_pa, pa, dat, sizeof (uint8));
-	mikasa_trace_cpu_npp_write ("WriteB", va, raw_pa, pa, dat, sizeof (uint8));
-	mikasa_trace_spm_acv_write_watch ("WriteB", va, raw_pa, pa, dat,
-	    sizeof (uint8));
+if (trace_write_watches) {
+    mikasa_trace_write_watches ("WriteB", va, raw_pa, pa, dat, sizeof (uint8));
+    mikasa_trace_spm_acv_write_watch ("WriteB", va, raw_pa, pa, dat, sizeof (uint8));
+    }
 	WritePB (pa, dat);
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
     mikasa_sysboot_mirror_sp32_alias_write (va, raw_pa, pa, sizeof (uint8));
@@ -1587,11 +1602,10 @@ if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 	    mikasa_protect_sysboot_low_alias_write (va, pa, sizeof (uint16), dat))
 	    return;
-	mikasa_trace_sync_lock_write ("WriteW", va, raw_pa, pa, dat, sizeof (uint16));
-	mikasa_trace_spm_pdsc_write ("WriteW", va, raw_pa, pa, dat, sizeof (uint16));
-	mikasa_trace_cpu_npp_write ("WriteW", va, raw_pa, pa, dat, sizeof (uint16));
-	mikasa_trace_spm_acv_write_watch ("WriteW", va, raw_pa, pa, dat,
-	    sizeof (uint16));
+if (trace_write_watches) {
+    mikasa_trace_write_watches ("WriteW", va, raw_pa, pa, dat, sizeof (uint16));
+    mikasa_trace_spm_acv_write_watch ("WriteW", va, raw_pa, pa, dat, sizeof (uint16));
+    }
 	WritePW (pa, dat);
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266)
     mikasa_sysboot_mirror_sp32_alias_write (va, raw_pa, pa, sizeof (uint16));
@@ -1729,10 +1743,9 @@ mikasa_debug_sysboot_kstack_access ("WriteL", va, raw_pa, pa, dat,
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 	    mikasa_protect_sysboot_low_alias_write (va, pa, sizeof (uint32), dat))
 	    return;
-	mikasa_trace_sync_lock_write ("WriteL", va, raw_pa, pa, dat, sizeof (uint32));
-	mikasa_trace_spm_pdsc_write ("WriteL", va, raw_pa, pa, dat, sizeof (uint32));
-mikasa_trace_cpu_npp_write ("WriteL", va, raw_pa, pa, dat,
-    sizeof (uint32));
+if (trace_write_watches) {
+    mikasa_trace_write_watches ("WriteL", va, raw_pa, pa, dat, sizeof (uint32));
+    }
 mikasa_trace_ldr_free_pt_write ("WriteL", va, raw_pa, pa, dat,
     sizeof (uint32));
 mikasa_trace_execinit_lowframe_access ("WriteL", va, raw_pa, pa, dat,
@@ -1899,12 +1912,9 @@ mikasa_debug_sysboot_kstack_access ("WriteQ", va, raw_pa, pa, dat,
 	if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
 	    mikasa_protect_sysboot_low_alias_write (va, pa, sizeof (t_uint64), dat))
 	    return;
-	mikasa_trace_sync_lock_write ("WriteQ", va, raw_pa, pa, dat,
-	    sizeof (t_uint64));
-	mikasa_trace_spm_pdsc_write ("WriteQ", va, raw_pa, pa, dat,
-	    sizeof (t_uint64));
-mikasa_trace_cpu_npp_write ("WriteQ", va, raw_pa, pa, dat,
-    sizeof (t_uint64));
+if (trace_write_watches) {
+    mikasa_trace_write_watches ("WriteQ", va, raw_pa, pa, dat, sizeof (t_uint64));
+    }
 mikasa_trace_ldr_free_pt_write ("WriteQ", va, raw_pa, pa, dat,
     sizeof (t_uint64));
 mikasa_trace_execinit_lowframe_access ("WriteQ", va, raw_pa, pa, dat,
@@ -2058,11 +2068,10 @@ INLINE void WritePB (t_uint64 pa, t_uint64 dat)
 {
 dat = dat & M8;
 if (ADDR_IS_MEM (pa)) {
-    mikasa_trace_sync_lock_write ("WritePB", pa, pa, pa, dat, sizeof (uint8));
-    mikasa_trace_spm_pdsc_write ("WritePB", pa, pa, pa, dat, sizeof (uint8));
-    mikasa_trace_cpu_npp_write ("WritePB", pa, pa, pa, dat, sizeof (uint8));
-    mikasa_trace_spm_acv_write_watch ("WritePB", pa, pa, pa, dat,
-        sizeof (uint8));
+    if (trace_write_watches) {
+        mikasa_trace_write_watches ("WritePB", pa, pa, pa, dat, sizeof (uint8));
+        mikasa_trace_spm_acv_write_watch ("WritePB", pa, pa, pa, dat, sizeof (uint8));
+        }
 	    uint32 bo = ((uint32) pa) & 07;
 	    M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M8) << (bo << 3))) |
 	        (dat << (bo << 3));
@@ -2094,11 +2103,10 @@ INLINE void WritePW (t_uint64 pa, t_uint64 dat)
 {
 dat = dat & M16;
 if (ADDR_IS_MEM (pa)) {
-    mikasa_trace_sync_lock_write ("WritePW", pa, pa, pa, dat, sizeof (uint16));
-    mikasa_trace_spm_pdsc_write ("WritePW", pa, pa, pa, dat, sizeof (uint16));
-    mikasa_trace_cpu_npp_write ("WritePW", pa, pa, pa, dat, sizeof (uint16));
-    mikasa_trace_spm_acv_write_watch ("WritePW", pa, pa, pa, dat,
-        sizeof (uint16));
+    if (trace_write_watches) {
+        mikasa_trace_write_watches ("WritePW", pa, pa, pa, dat, sizeof (uint16));
+        mikasa_trace_spm_acv_write_watch ("WritePW", pa, pa, pa, dat, sizeof (uint16));
+        }
 	    uint32 bo = ((uint32) pa) & 07;
 	    M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M16) << (bo << 3))) |
 	        (dat << (bo << 3));
@@ -2116,11 +2124,10 @@ INLINE void WritePL (t_uint64 pa, t_uint64 dat)
 {
 dat = dat & M32;
 if (ADDR_IS_MEM (pa)) {
-    mikasa_trace_sync_lock_write ("WritePL", pa, pa, pa, dat, sizeof (uint32));
-    mikasa_trace_spm_pdsc_write ("WritePL", pa, pa, pa, dat, sizeof (uint32));
-    mikasa_trace_cpu_npp_write ("WritePL", pa, pa, pa, dat, sizeof (uint32));
-    mikasa_trace_spm_acv_write_watch ("WritePL", pa, pa, pa, dat,
-        sizeof (uint32));
+    if (trace_write_watches) {
+        mikasa_trace_write_watches ("WritePL", pa, pa, pa, dat, sizeof (uint32));
+        mikasa_trace_spm_acv_write_watch ("WritePL", pa, pa, pa, dat, sizeof (uint32));
+        }
 	    if (pa & 4) M[pa >> 3] = (M[pa >> 3] & M32) |
 	        (dat << 32);
 	    else M[pa >> 3] = (M[pa >> 3] & ~((t_uint64) M32)) | dat;
@@ -2156,14 +2163,10 @@ return;
 INLINE void WritePQ (t_uint64 pa, t_uint64 dat)
 {
 		if (ADDR_IS_MEM (pa)) {
-		    mikasa_trace_sync_lock_write ("WritePQ", pa, pa, pa, dat,
-		        sizeof (t_uint64));
-		    mikasa_trace_spm_pdsc_write ("WritePQ", pa, pa, pa, dat,
-		        sizeof (t_uint64));
-		    mikasa_trace_cpu_npp_write ("WritePQ", pa, pa, pa, dat,
-		        sizeof (t_uint64));
-		    mikasa_trace_spm_acv_write_watch ("WritePQ", pa, pa, pa, dat,
-		        sizeof (t_uint64));
+    if (trace_write_watches) {
+        mikasa_trace_write_watches ("WritePQ", pa, pa, pa, dat, sizeof (t_uint64));
+        mikasa_trace_spm_acv_write_watch ("WritePQ", pa, pa, pa, dat, sizeof (t_uint64));
+        }
 		    M[pa >> 3] = dat;
 	    mikasa_trace_execinit_lowframe_access ("WritePQ", pa, pa, pa, dat,
 	        sizeof (t_uint64));

@@ -1994,6 +1994,7 @@ static t_bool mikasa_trace_scb_write;
 /* SET ENVIRONMENT at the console takes effect on the next RUN or CONTINUE. */
 void mikasa_refresh_trace_flags (void)
 {
+mikasa_refresh_mmu_trace_flags ();
 mikasa_trace_nospts = getenv ("MIKASA_TRACE_NOSPTS") != NULL;
 mikasa_trace_pfn_head_writes = getenv ("MIKASA_TRACE_PFN_HEAD_WRITES") != NULL;
 mikasa_trace_layout_cells = getenv ("MIKASA_TRACE_LAYOUT_CELLS_STDOUT") != NULL;
@@ -71523,6 +71524,8 @@ return SCPE_OK;
 t_stat mikasa_reset (DEVICE *dptr)
 {
 t_stat r;
+
+mikasa_refresh_mmu_trace_flags ();
 
 mikasa_irq_mask = 0;
 mikasa_irq_summary = 0;

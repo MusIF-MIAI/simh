@@ -114,6 +114,7 @@ typedef struct {
 void mikasa_idle (t_bool respect_ipl);
 extern t_bool mikasa_reference_boot_active;
 void mikasa_refresh_trace_flags (void);
+void mikasa_refresh_mmu_trace_flags (void);
 const ALPHA_CPU_PROFILE *alpha_cpu_get_profile (void);
 
 /* Instruction formats */

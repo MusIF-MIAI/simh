@@ -514,16 +514,89 @@ for (i = 0; i < bytes / sizeof (prefix[0]); ++i)
 return TRUE;
 }
 
+/* Optional instruction diagnostics run only when requested at the console. */
+static void mikasa_trace_instruction (t_uint64 inst_pc, t_bool trace_postinit,
+    t_bool trace_alloc)
+{
+static uint32 mikasa_execinit_postinit_cpu_trace;
+if (trace_postinit &&
+    (mikasa_execinit_postinit_cpu_trace < 4096) &&
+    (((inst_pc >= 0xFFFFFFFF82026000ULL) &&
+      (inst_pc < 0xFFFFFFFF82028100ULL)) ||
+     ((inst_pc >= 0xFFFFFFFF87C50670ULL) &&
+      (inst_pc < 0xFFFFFFFF87C50740ULL)))) {
+    sim_printf (
+        "MIKASA EXECINIT-CPU pc=%llX ir=%08X "
+        "r0=%llX r1=%llX r2=%llX r3=%llX r4=%llX r5=%llX "
+        "r6=%llX r7=%llX r8=%llX r13=%llX r16=%llX r17=%llX "
+        "r18=%llX r19=%llX r20=%llX r21=%llX ra=%llX pv=%llX "
+        "gp=%llX sp=%llX pal=%u\n",
+        (unsigned long long) inst_pc, ir,
+        (unsigned long long) R[0], (unsigned long long) R[1],
+        (unsigned long long) R[2], (unsigned long long) R[3],
+        (unsigned long long) R[4], (unsigned long long) R[5],
+        (unsigned long long) R[6], (unsigned long long) R[7],
+        (unsigned long long) R[8], (unsigned long long) R[13],
+        (unsigned long long) R[16], (unsigned long long) R[17],
+        (unsigned long long) R[18], (unsigned long long) R[19],
+        (unsigned long long) R[20], (unsigned long long) R[21],
+        (unsigned long long) R[26], (unsigned long long) R[27],
+        (unsigned long long) R[29], (unsigned long long) SP,
+        pal_mode);
+    mikasa_execinit_postinit_cpu_trace++;
+    }
+if (trace_alloc &&
+    (((inst_pc >= 0xFFFFFFFF874C2B00ULL) &&
+      (inst_pc < 0xFFFFFFFF874C3600ULL)) ||
+     ((inst_pc >= 0xFFFFFFFF874C5A70ULL) &&
+      (inst_pc < 0xFFFFFFFF874C5DB0ULL)) ||
+     ((inst_pc >= 0xFFFFFFFF874C5DD0ULL) &&
+      (inst_pc < 0xFFFFFFFF874C6170ULL)) ||
+     ((inst_pc >= 0xFFFFFFFF80015F70ULL) &&
+      (inst_pc < 0xFFFFFFFF80016320ULL)) ||
+     ((inst_pc >= 0xFFFFFFFF874CEA00ULL) &&
+      (inst_pc < 0xFFFFFFFF874CEC00ULL)))) {
+    static uint32 mikasa_exec_alloc_cpu_trace = 0;
+
+    if (mikasa_exec_alloc_cpu_trace < 2048) {
+        sim_printf (
+            "MIKASA EXECALLOC-CPU pc=%llX ir=%08X "
+            "r0=%llX r1=%llX r2=%llX r3=%llX r4=%llX r5=%llX "
+            "r6=%llX r7=%llX r8=%llX r9=%llX r10=%llX r13=%llX "
+            "r14=%llX r15=%llX r16=%llX r17=%llX r18=%llX "
+            "r22=%llX r24=%llX r25=%llX ra=%llX pv=%llX "
+            "gp=%llX sp=%llX\n",
+            (unsigned long long) inst_pc, ir,
+            (unsigned long long) R[0], (unsigned long long) R[1],
+            (unsigned long long) R[2], (unsigned long long) R[3],
+            (unsigned long long) R[4], (unsigned long long) R[5],
+            (unsigned long long) R[6], (unsigned long long) R[7],
+            (unsigned long long) R[8], (unsigned long long) R[9],
+            (unsigned long long) R[10], (unsigned long long) R[13],
+            (unsigned long long) R[14], (unsigned long long) R[15],
+            (unsigned long long) R[16], (unsigned long long) R[17],
+            (unsigned long long) R[18], (unsigned long long) R[22],
+            (unsigned long long) R[24], (unsigned long long) R[25],
+            (unsigned long long) R[26], (unsigned long long) R[27],
+            (unsigned long long) R[29], (unsigned long long) SP);
+        mikasa_exec_alloc_cpu_trace++;
+        }
+    }
+}
+
 t_stat sim_instr (void)
 {
 t_stat reason;
 int abortval;
 t_bool tracing;
 t_bool trace_jmp_post = FALSE;
+t_bool trace_postinit = FALSE, trace_alloc = FALSE;
 
 if (cpu_model == ALPHA_PLATFORM_MIKASA) {
     mikasa_refresh_trace_flags ();
     trace_jmp_post = getenv ("MIKASA_TRACE_JMP_POST") != NULL;
+    trace_postinit = getenv ("MIKASA_TRACE_EXECINIT_POSTINIT_STDOUT") != NULL;
+    trace_alloc = getenv ("MIKASA_TRACE_EXEC_ALLOC_CPU") != NULL;
     }
 PC = PC | pc_align;                                     /* put PC together */
 abortval = setjmp (save_env);                           /* set abort hdlr */
@@ -590,78 +663,8 @@ while (reason == 0) {
             continue;
         }
     ir = ReadI (PC);                                    /* get instruction */
-    if (cpu_model == ALPHA_PLATFORM_MIKASA) {
-        static uint32 mikasa_execinit_postinit_cpu_trace = 0;
-        static int mikasa_execinit_postinit_cpu_trace_enabled = -1;
-
-        if (mikasa_execinit_postinit_cpu_trace_enabled < 0)
-            mikasa_execinit_postinit_cpu_trace_enabled =
-                (getenv ("MIKASA_TRACE_EXECINIT_POSTINIT_STDOUT") != NULL);
-        if (mikasa_execinit_postinit_cpu_trace_enabled &&
-            (mikasa_execinit_postinit_cpu_trace < 4096) &&
-            (((inst_pc >= 0xFFFFFFFF82026000ULL) &&
-              (inst_pc < 0xFFFFFFFF82028100ULL)) ||
-             ((inst_pc >= 0xFFFFFFFF87C50670ULL) &&
-              (inst_pc < 0xFFFFFFFF87C50740ULL)))) {
-            sim_printf (
-                "MIKASA EXECINIT-CPU pc=%llX ir=%08X "
-                "r0=%llX r1=%llX r2=%llX r3=%llX r4=%llX r5=%llX "
-                "r6=%llX r7=%llX r8=%llX r13=%llX r16=%llX r17=%llX "
-                "r18=%llX r19=%llX r20=%llX r21=%llX ra=%llX pv=%llX "
-                "gp=%llX sp=%llX pal=%u\n",
-                (unsigned long long) inst_pc, ir,
-                (unsigned long long) R[0], (unsigned long long) R[1],
-                (unsigned long long) R[2], (unsigned long long) R[3],
-                (unsigned long long) R[4], (unsigned long long) R[5],
-                (unsigned long long) R[6], (unsigned long long) R[7],
-                (unsigned long long) R[8], (unsigned long long) R[13],
-                (unsigned long long) R[16], (unsigned long long) R[17],
-                (unsigned long long) R[18], (unsigned long long) R[19],
-                (unsigned long long) R[20], (unsigned long long) R[21],
-                (unsigned long long) R[26], (unsigned long long) R[27],
-                (unsigned long long) R[29], (unsigned long long) SP,
-                pal_mode);
-            mikasa_execinit_postinit_cpu_trace++;
-            }
-        }
-    if ((cpu_model == ALPHA_PLATFORM_MIKASA) &&
-        (((inst_pc >= 0xFFFFFFFF874C2B00ULL) &&
-          (inst_pc < 0xFFFFFFFF874C3600ULL)) ||
-         ((inst_pc >= 0xFFFFFFFF874C5A70ULL) &&
-          (inst_pc < 0xFFFFFFFF874C5DB0ULL)) ||
-         ((inst_pc >= 0xFFFFFFFF874C5DD0ULL) &&
-          (inst_pc < 0xFFFFFFFF874C6170ULL)) ||
-         ((inst_pc >= 0xFFFFFFFF80015F70ULL) &&
-          (inst_pc < 0xFFFFFFFF80016320ULL)) ||
-         ((inst_pc >= 0xFFFFFFFF874CEA00ULL) &&
-          (inst_pc < 0xFFFFFFFF874CEC00ULL))) &&
-        (getenv ("MIKASA_TRACE_EXEC_ALLOC_CPU") != NULL)) {
-        static uint32 mikasa_exec_alloc_cpu_trace = 0;
-
-        if (mikasa_exec_alloc_cpu_trace < 2048) {
-            sim_printf (
-                "MIKASA EXECALLOC-CPU pc=%llX ir=%08X "
-                "r0=%llX r1=%llX r2=%llX r3=%llX r4=%llX r5=%llX "
-                "r6=%llX r7=%llX r8=%llX r9=%llX r10=%llX r13=%llX "
-                "r14=%llX r15=%llX r16=%llX r17=%llX r18=%llX "
-                "r22=%llX r24=%llX r25=%llX ra=%llX pv=%llX "
-                "gp=%llX sp=%llX\n",
-                (unsigned long long) inst_pc, ir,
-                (unsigned long long) R[0], (unsigned long long) R[1],
-                (unsigned long long) R[2], (unsigned long long) R[3],
-                (unsigned long long) R[4], (unsigned long long) R[5],
-                (unsigned long long) R[6], (unsigned long long) R[7],
-                (unsigned long long) R[8], (unsigned long long) R[9],
-                (unsigned long long) R[10], (unsigned long long) R[13],
-                (unsigned long long) R[14], (unsigned long long) R[15],
-                (unsigned long long) R[16], (unsigned long long) R[17],
-                (unsigned long long) R[18], (unsigned long long) R[22],
-                (unsigned long long) R[24], (unsigned long long) R[25],
-                (unsigned long long) R[26], (unsigned long long) R[27],
-                (unsigned long long) R[29], (unsigned long long) SP);
-            mikasa_exec_alloc_cpu_trace++;
-            }
-        }
+    if (trace_postinit || trace_alloc)
+        mikasa_trace_instruction (inst_pc, trace_postinit, trace_alloc);
     op = I_GETOP (ir);                                  /* get opcode */
     ra = I_GETRA (ir);                                  /* get ra */
     rb = I_GETRB (ir);                                  /* get rb */
