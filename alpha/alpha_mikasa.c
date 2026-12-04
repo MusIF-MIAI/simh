@@ -417,7 +417,7 @@ return enabled != 0;
 #define MIKASA_SYSBOOT_IMAGE_DESC_BLOCKS_OFF 0x0000002C
 #define MIKASA_SYSBOOT_IMAGE_HEADER_BLOCKS \
     (MIKASA_PAGE_SIZE / MIKASA_BOOT_PAGELET_SIZE)
-#define MIKASA_PMR_BITMAP_PA        (MIKASA_HWRPB_PA + MIKASA_HWRPB_SIZE)
+#define MIKASA_PMR_BITMAP_PA        (mikasa_hwrpb_pa + MIKASA_HWRPB_SIZE)
 #define MIKASA_APB_LEGACY_PFNMAP_BYTES 0x800
 #define MIKASA_SRM_PFN_BITMAP_PA    0x001380C0
 #define MIKASA_HWRPB_MEM_CAP        0x00004000
@@ -47698,6 +47698,16 @@ t_uint64 source_size;
 t_uint64 copy_size = MIKASA_HWRPB_SIZE;
 t_uint64 i;
 
+/* Keep the expanded restart block and its bitmap beside the console
+ * heap. The OSF bootstrap loads its contiguous KSEG kernel over the
+ * historical low-memory placement, before consulting the memory map. */
+if (mikasa_full_srm_banks) {
+    t_uint64 heap = mikasa_console_callback_pa ();
+    t_uint64 bitmap = mikasa_pmr_bitmap_storage_bytes ();
+
+    if (heap >= mikasa_console_reserved_end () + MIKASA_HWRPB_SIZE + bitmap)
+        dest_pa = heap - MIKASA_HWRPB_SIZE - bitmap;
+    }
 if (source_pa == dest_pa)
     return source_pa;
 if (!ADDR_IS_MEM (dest_pa + MIKASA_HWRPB_SIZE - 1) ||
