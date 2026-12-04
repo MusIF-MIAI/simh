@@ -3011,7 +3011,14 @@ static t_bool mikasa_halt_pending = FALSE;
 uint32 mikasa_scc_scale = 1;
 t_uint64 mikasa_pcc_step = 0;
 
-UNIT mikasa_unit = { UDATA (&mikasa_svc, UNIT_IDLE, 0) };
+static t_stat mikasa_ncr_script_svc (UNIT *uptr);
+static UNIT mikasa_units[] = {
+    { UDATA (&mikasa_svc, UNIT_IDLE, 0) },
+    { UDATA (&mikasa_ncr_script_svc, 0, 0) }
+    };
+#define mikasa_unit mikasa_units[0]
+#define mikasa_script_unit mikasa_units[1]
+static t_bool mikasa_ncr_resume_carry;
 
 DIB mikasa_dib = {
     MIKASA_COMANCHE_BASE, MIKASA_APECS_PCI_DENSE + MIKASA_APECS_PCI_DENSE_SIZE,
@@ -3153,8 +3160,8 @@ MTAB mikasa_mod[] = {
     };
 
 DEVICE mikasa_dev = {
-    "MIKASA", &mikasa_unit, mikasa_reg, mikasa_mod,
-    1, 16, 32, 1, 16, 8,
+    "MIKASA", mikasa_units, mikasa_reg, mikasa_mod,
+    2, 16, 32, 1, 16, 8,
     NULL, NULL, &mikasa_reset,
     NULL, NULL, NULL, &mikasa_dib,
     DEV_DIB|DEV_DEBUG, 0, mikasa_debug
@@ -7242,6 +7249,8 @@ memset (&state, 0, sizeof (state));
 state.phase = phase;
 state.sfbr = mikasa_ncr_reg[MIKASA_NCR_REG_SFBR];
 state.side_effects = side_effects;
+if (stop_on_select)
+    state.carry = mikasa_ncr_resume_carry;
 for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
     uint32 op;
     uint32 arg;
@@ -7334,6 +7343,13 @@ for (i = 0; i < MIKASA_NCR_SCRIPT_SCAN_INSNS; i++) {
     if (!mikasa_ncr_advance_script (&dsp, op, arg, next, stack, &sp,
         &state))
         return TRUE;
+    }
+/* A runnable control script can poll host memory indefinitely. Yield
+   between instruction batches so the guest can update its work queue. */
+if (stop_on_select && side_effects) {
+    mikasa_ncr_set_reg_l (MIKASA_NCR_REG_DSP, dsp);
+    mikasa_ncr_resume_carry = state.carry;
+    sim_activate (&mikasa_script_unit, MIKASA_NCR_SCRIPT_SCAN_INSNS);
     }
 return TRUE;
 }
@@ -8621,7 +8637,7 @@ if (!cmd_scan.selected) {
         mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_SIR, cmd_scan.any_int_dsps);
         return TRUE;
         }
-    return mikasa_ncr_wait_reselect ||
+    return sim_is_active (&mikasa_script_unit) || mikasa_ncr_wait_reselect ||
         (mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] & MIKASA_NCR_ISTAT_DIP);
     }
 target = cmd_scan.target;
@@ -8760,6 +8776,8 @@ return TRUE;
 
 static void mikasa_ncr_start_script (uint32 dsp)
 {
+sim_cancel (&mikasa_script_unit);
+mikasa_ncr_resume_carry = FALSE;
 /* One connected nexus owns the SCRIPTS engine until the target is ready.
    ISTAT.ABRT and resets cancel the pending data phase. */
 if (mikasa_ncr_transaction.media_pending)
@@ -8799,8 +8817,19 @@ else {
 return;
 }
 
+static t_stat mikasa_ncr_script_svc (UNIT *uptr)
+{
+uint32 dsp = mikasa_ncr_reg_l (MIKASA_NCR_REG_DSP);
+
+if (!mikasa_ncr_run_script (dsp))
+    mikasa_ncr_set_dip (MIKASA_NCR_DSTAT_BF, dsp);
+return SCPE_OK;
+}
+
 static void mikasa_ncr_init_regs (void)
 {
+sim_cancel (&mikasa_script_unit);
+mikasa_ncr_resume_carry = FALSE;
 memset (mikasa_ncr_reg, 0, sizeof (mikasa_ncr_reg));
 mikasa_ncr_dstat_stack = 0;
 mikasa_ncr_sist0_stack = 0;
@@ -8831,6 +8860,8 @@ return;
 
 static void mikasa_ncr_abort_script (void)
 {
+sim_cancel (&mikasa_script_unit);
+mikasa_ncr_resume_carry = FALSE;
 mikasa_ncr_clear_transaction ();
 mikasa_ncr_clear_wait_reselect ();
 mikasa_ncr_set_connected (FALSE);
@@ -8947,6 +8978,7 @@ else if ((reg == MIKASA_NCR_REG_DSTAT) ||
     return;
 else {
     uint8 old = mikasa_ncr_reg[reg];
+    t_bool start_dma = reg == MIKASA_NCR_REG_DCNTL && (val & MIKASA_NCR_DCNTL_STD);
 
     if (reg == MIKASA_NCR_REG_SODL) {
         mikasa_ncr_set_output_latch (val);
@@ -9017,8 +9049,8 @@ else {
     if ((reg == MIKASA_NCR_REG_DIEN) || (reg == MIKASA_NCR_REG_SIEN0) ||
         (reg == MIKASA_NCR_REG_SIEN1))
         mikasa_ncr_update_irq ();
-    if ((reg == MIKASA_NCR_REG_DCNTL) && (val & MIKASA_NCR_DCNTL_STD)) {
-        mikasa_ncr_reg[reg] = val & ~MIKASA_NCR_DCNTL_STD;
+    /* STD is a command bit and is excluded from the stored register. */
+    if (start_dma) {
         mikasa_ncr_start_script (mikasa_ncr_reg_l (MIKASA_NCR_REG_DSP));
         }
     if (reg == (MIKASA_NCR_REG_DSP + 3)) {
