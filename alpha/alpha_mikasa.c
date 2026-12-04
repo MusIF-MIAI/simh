@@ -215,6 +215,8 @@ return enabled != 0;
 #define MIKASA_CONSOLE_CB_DISPATCH_OFF    0x0040
 #define MIKASA_CONSOLE_CB_FIXUP_OFF       0x0060
 #define MIKASA_CONSOLE_CB_PAGES           1
+#define MIKASA_CONSOLE_BITMAP_VA    (MIKASA_HWRPB_VA + MIKASA_HWRPB_SIZE + \
+    MIKASA_CONSOLE_CB_PAGES * MIKASA_PAGE_SIZE)
 #define MIKASA_SWRPB_QUEUE_OFF_0          0x0000
 #define MIKASA_SWRPB_QUEUE_OFF_1          0x0008
 #define MIKASA_SWRPB_BOOT_FLAGS_OFF       0x0010
@@ -48779,7 +48781,9 @@ if (has_bitmap) {
 
     bitmap_phys = *bitmap_pa;
     if (map_bitmap_va)
-        bitmap_va = bitmap_phys;
+        bitmap_va = mikasa_full_srm_banks ?
+            MIKASA_CONSOLE_BITMAP_VA + (bitmap_phys - MIKASA_PMR_BITMAP_PA) :
+            bitmap_phys;
     bitmap_sum = mikasa_fill_bitmap (bitmap_phys, pfn_count);
     *bitmap_pa = (bitmap_phys + bitmap_bytes + 7) & ~((t_uint64) 7);
     }
@@ -52988,6 +52992,10 @@ if ((callback_pa != 0) &&
     ADDR_IS_MEM (callback_pa + callback_bytes - 1))
     ok = mikasa_remap_boot_range (MIKASA_HWRPB_VA + MIKASA_HWRPB_SIZE,
         callback_pa, callback_bytes, PTE_KRE | PTE_KWE) && ok;
+if (mikasa_full_srm_banks)
+    ok = mikasa_remap_boot_range (MIKASA_CONSOLE_BITMAP_VA,
+        MIKASA_PMR_BITMAP_PA, mikasa_pmr_bitmap_storage_bytes (),
+        PTE_KRE | PTE_KWE) && ok;
 if (ok) {
     t_uint64 crb_pa = mikasa_hwrpb_pa + MIKASA_CRB_OFF;
 
