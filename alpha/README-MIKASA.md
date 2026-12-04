@@ -310,6 +310,7 @@ Implemented:
   - `DKA100`
   - `DKA200`
   - `DKA300`
+  - `DKA400`, `DKA500`, `DKA600` (ID 7 belongs to the controller)
 - Mikasa platform hardware shell:
   - APECS/DECchip 21071 now exposes the Comanche `0x180000000` register
     block and the EPIC `0x1A0000000` register block through the same system
