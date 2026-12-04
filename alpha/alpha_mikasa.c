@@ -6233,6 +6233,16 @@ mikasa_ncr_reg[MIKASA_NCR_REG_SSTAT1] =
 return;
 }
 
+/* The selected target drives the phase lines and asserts REQ when it
+   is ready to transfer a byte. SBCL exposes the live SCSI bus. */
+static void mikasa_ncr_target_request (uint32 phase)
+{
+mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] =
+    (mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] & ~7u) | phase | MIKASA_NCR_BUS_REQ;
+mikasa_ncr_reg[MIKASA_NCR_REG_SSTAT1] =
+    (mikasa_ncr_reg[MIKASA_NCR_REG_SSTAT1] & ~7u) | phase;
+}
+
 static void mikasa_ncr_set_connected (t_bool connected)
 {
 if (connected) {
@@ -6242,13 +6252,15 @@ if (connected) {
     mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] =
         (mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] | MIKASA_NCR_BUS_BSY) &
         ~MIKASA_NCR_BUS_SEL;
+    mikasa_ncr_target_request ((mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] &
+        MIKASA_NCR_BUS_ATN) ? MIKASA_NCR_PHASE_MSG_OUT : MIKASA_NCR_PHASE_CMD);
     }
 else {
     mikasa_ncr_reg[MIKASA_NCR_REG_SCNTL1] &= ~MIKASA_NCR_SCNTL1_ISCON;
     mikasa_ncr_reg[MIKASA_NCR_REG_ISTAT] &= ~MIKASA_NCR_ISTAT_CON;
     mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] &=
         ~(MIKASA_NCR_BUS_REQ | MIKASA_NCR_BUS_ACK |
-        MIKASA_NCR_BUS_BSY | MIKASA_NCR_BUS_SEL | MIKASA_NCR_BUS_ATN);
+        MIKASA_NCR_BUS_BSY | MIKASA_NCR_BUS_SEL | MIKASA_NCR_BUS_ATN | 7u);
     }
 return;
 }
@@ -7509,6 +7521,7 @@ else
         "NCR MESSAGE OUT lun=%u\n", mikasa_ncr_transaction.lun);
 mikasa_ncr_reg[MIKASA_NCR_REG_SOCL] &= ~MIKASA_NCR_SOCL_ATN;
 mikasa_ncr_reg[MIKASA_NCR_REG_SBCL] &= ~MIKASA_NCR_SOCL_ATN;
+mikasa_ncr_target_request (MIKASA_NCR_PHASE_CMD);
 return TRUE;
 }
 
@@ -8485,6 +8498,8 @@ if (prepared_reply) {
     has_data = byte_limit != 0;
     }
 mikasa_ncr_dma_list_init (&data);
+if (has_data)
+    mikasa_ncr_target_request (data_phase);
 if (has_data && !mikasa_ncr_collect_moves (cmd_next_dsp, dsa, data_phase,
     byte_limit, &data, &data_next_dsp)) {
     mikasa_ncr_clear_transaction ();
