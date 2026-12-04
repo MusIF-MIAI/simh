@@ -2806,6 +2806,8 @@ static uint32 mikasa_boot_disk = 0;
 static char mikasa_booted_dev[MIKASA_SRM_EV_MAX + 1] = "SCSI 0 6 0 0 0 0 0";
 static char mikasa_boot_osflags[MIKASA_SRM_EV_MAX + 1] = "0,0";
 static char mikasa_booted_osflags[MIKASA_SRM_EV_MAX + 1] = "0,0";
+static char mikasa_srm_boot_file[MIKASA_SRM_EV_MAX + 1];
+static char mikasa_srm_booted_file[MIKASA_SRM_EV_MAX + 1];
 static char mikasa_boot_file[64] = "SYS0.SYSCOMMON.SYSEXE.SYSBOOT.EXE";
 static char mikasa_boot_reset[] = "OFF";
 static char mikasa_enable_audit[] = "ON";
@@ -53605,6 +53607,8 @@ return;
 static void mikasa_set_boot_env (uint32 target, uint32 osflags)
 {
 mikasa_boot_disk = target;
+mikasa_srm_boot_file[0] = 0;
+mikasa_srm_booted_file[0] = 0;
 snprintf (mikasa_booted_dev, sizeof (mikasa_booted_dev),
     "SCSI 0 %u 0 %u %u 0 0", MIKASA_SCSI_SLOT, target,
     target * MIKASA_DKA_UNIT_STRIDE);
@@ -53702,7 +53706,8 @@ for (slot = first; end - slot >= 16; slot += 16) {
         return;
     key = ReadPQ (pa);
     if (key != HWRPB_CRB_K_BOOTED_DEV && key != HWRPB_CRB_K_BOOT_OSFLAGS &&
-        key != HWRPB_CRB_K_BOOTED_OSFLAGS)
+        key != HWRPB_CRB_K_BOOTED_OSFLAGS && key != HWRPB_CRB_K_BOOT_FILE &&
+        key != HWRPB_CRB_K_BOOTED_FILE)
         continue;
     if (!mikasa_srm_boot_ram (slot, &pa))
         return;
@@ -53724,6 +53729,10 @@ for (slot = first; end - slot >= 16; slot += 16) {
         sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
             "SRM booted_dev=\"%s\"\n", value);
         }
+    else if (key == HWRPB_CRB_K_BOOT_FILE)
+        strcpy (mikasa_srm_boot_file, value);
+    else if (key == HWRPB_CRB_K_BOOTED_FILE)
+        strcpy (mikasa_srm_booted_file, value);
     else if (key == HWRPB_CRB_K_BOOT_OSFLAGS)
         strcpy (mikasa_boot_osflags, value);
     else {
@@ -53756,8 +53765,10 @@ switch (env) {
         return mikasa_booted_dev;
 
     case HWRPB_CRB_K_BOOT_FILE:
+        return mikasa_srm_boot_file[0] ? mikasa_srm_boot_file : mikasa_boot_file;
+
     case HWRPB_CRB_K_BOOTED_FILE:
-        return mikasa_boot_file;
+        return mikasa_srm_booted_file[0] ? mikasa_srm_booted_file : mikasa_boot_file;
 
     case HWRPB_CRB_K_BOOT_OSFLAGS:
         return mikasa_boot_osflags;
