@@ -6200,8 +6200,16 @@ while (len) {
     uint32 i, chunk = mikasa_ncr_dma_span (addr, len, &pa);
     if (!chunk)
         return FALSE;
-    for (i = 0; i < chunk; ++i)
-        mikasa_write_phys_byte (pa + i, buf ? buf[i] : 0);
+    if (sim_end && !(sim_deb && (mikasa_dev.dctrl & (MIKASA_DBG_BOOT | MIKASA_DBG_PAL)))) {
+        if (buf)
+            memcpy ((uint8 *) M + pa, buf, chunk);
+        else
+            memset ((uint8 *) M + pa, 0, chunk);
+        }
+    else {
+        for (i = 0; i < chunk; ++i)
+            mikasa_write_phys_byte (pa + i, buf ? buf[i] : 0);
+        }
     if (buf)
         buf += chunk;
     addr += chunk;
