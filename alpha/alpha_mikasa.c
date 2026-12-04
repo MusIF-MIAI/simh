@@ -22993,7 +22993,7 @@ if ((off <= 0xD60C) && (end >= 0xD60F) &&
 return;
 }
 
-void mikasa_trace_sysboot_low_write (t_uint64 va, t_uint64 pa, t_uint64 dat,
+static void mikasa_log_sysboot_low_write (t_uint64 va, t_uint64 pa, t_uint64 dat,
     uint32 size)
 {
 static uint32 broad_trace_count = 0;
@@ -23076,15 +23076,7 @@ uint32 stack_write = FALSE;
 uint32 dbg;
 t_bool probe_low_write;
 
-if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
-    (size == 0))
-    return;
 probe_low_write = mikasa_probe_low_write_reads;
-if ((!sim_deb ||
-    ((mikasa_dev.dctrl & (MIKASA_DBG_BOOT | MIKASA_DBG_PAL)) == 0)) &&
-    !mikasa_trace_scb_write &&
-    !probe_low_write)
-    return;
 dbg = (mikasa_dev.dctrl & MIKASA_DBG_BOOT) ? MIKASA_DBG_BOOT :
     MIKASA_DBG_PAL;
 	mikasa_trace_sysboot_scb_write ("va", va, pa, dat, size);
@@ -23760,6 +23752,20 @@ if (exact)
 else
     broad_trace_count++;
 return;
+}
+
+void mikasa_trace_sysboot_low_write (t_uint64 va, t_uint64 pa, t_uint64 dat,
+    uint32 size)
+{
+if ((mikasa_boot_state != MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
+    (size == 0))
+    return;
+if ((!sim_deb ||
+    ((mikasa_dev.dctrl & (MIKASA_DBG_BOOT | MIKASA_DBG_PAL)) == 0)) &&
+    !mikasa_trace_scb_write &&
+    !mikasa_probe_low_write_reads)
+    return;
+mikasa_log_sysboot_low_write (va, pa, dat, size);
 }
 
 t_bool mikasa_sysboot_redirect_system_data (t_uint64 va, t_uint64 *pa)
