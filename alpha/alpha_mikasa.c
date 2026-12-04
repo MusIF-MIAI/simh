@@ -47314,6 +47314,31 @@ if (dbg_boot &&
 return TRUE;
 }
 
+void mikasa_trace_boot_fetch (t_uint64 va, t_uint64 pa)
+{
+static uint32 count = 0;
+
+if (count >= 1200 || !(((va >= 0x3800) && (va < 0x4260)) ||
+    ((va >= 0x1F600) && (va < 0x204A0)) ||
+    ((va >= 0xD8C0) && (va < 0xD970))))
+    return;
+sim_debug (MIKASA_DBG_TRACE, &mikasa_dev, "MIKASA SYSBOOT fetch va=%llX pa=%llX insn=%08X "
+    "pal=%u ptbr=%llX r0=%llX r1=%llX r2=%llX r3=%llX "
+    "r4=%llX r5=%llX r9=%llX r16=%llX r17=%llX r21=%llX "
+    "r26=%llX r27=%llX sp=%llX\n",
+    (unsigned long long) va, (unsigned long long) pa,
+    (uint32) ReadPL (pa), pal_mode,
+    (unsigned long long) mikasa_pal_ptbr,
+    (unsigned long long) R[0], (unsigned long long) R[1],
+    (unsigned long long) R[2], (unsigned long long) R[3],
+    (unsigned long long) R[4], (unsigned long long) R[5],
+    (unsigned long long) R[9], (unsigned long long) R[16],
+    (unsigned long long) R[17], (unsigned long long) R[21],
+    (unsigned long long) R[26], (unsigned long long) R[27],
+    (unsigned long long) R[30]);
+count++;
+}
+
 t_bool mikasa_read_boot_fetch_word (t_uint64 pa, uint32 *insn)
 {
 /* Compare SYSBOOT execution using instructions in translated guest RAM. */

@@ -464,6 +464,7 @@ enum opcodes {
 /* Function prototypes */
 
 uint32 ReadI (t_uint64 va);
+void mikasa_trace_boot_fetch (t_uint64 va, t_uint64 pa);
 t_bool mikasa_read_boot_fetch_word (t_uint64 pa, uint32 *insn);
 void mikasa_imb_boot_icache (void);
 t_bool mikasa_allow_extended_call_pal (uint32 fnc);

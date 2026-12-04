@@ -1477,34 +1477,9 @@ uint32 insn;
 
 if (!pal_mode) {                                        /* mapping on? */
     pa = trans_i (va);
-    if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
-        (((va >= 0x3800) && (va < 0x4260)) ||
-         ((va >= 0x1F600) && (va < 0x204A0)) ||
-         ((va >= 0xD8C0) && (va < 0xD970)))) {
-        static uint32 mikasa_sysboot_halt_fetch_trace = 0;
-
-        if (mikasa_sysboot_halt_fetch_trace < 1200) {
-            extern t_uint64 R[32];
-            extern uint32 pal_mode;
-            extern t_uint64 mikasa_pal_ptbr;
-
-            sim_debug (MIKASA_DBG_TRACE, &mikasa_dev, "MIKASA SYSBOOT fetch va=%llX pa=%llX insn=%08X "
-                "pal=%u ptbr=%llX r0=%llX r1=%llX r2=%llX r3=%llX "
-                "r4=%llX r5=%llX r9=%llX r16=%llX r17=%llX r21=%llX "
-                "r26=%llX r27=%llX sp=%llX\n",
-                (unsigned long long) va, (unsigned long long) pa,
-                (uint32) ReadPL (pa), pal_mode,
-                (unsigned long long) mikasa_pal_ptbr,
-                (unsigned long long) R[0], (unsigned long long) R[1],
-                (unsigned long long) R[2], (unsigned long long) R[3],
-                (unsigned long long) R[4], (unsigned long long) R[5],
-                (unsigned long long) R[9], (unsigned long long) R[16],
-                (unsigned long long) R[17], (unsigned long long) R[21],
-                (unsigned long long) R[26], (unsigned long long) R[27],
-                (unsigned long long) R[30]);
-            mikasa_sysboot_halt_fetch_trace++;
-            }
-        }
+    if (sim_deb && (mikasa_dev.dctrl & MIKASA_DBG_TRACE) &&
+        cpu_model == ALPHA_PLATFORM_MIKASA)
+        mikasa_trace_boot_fetch (va, pa);
     if ((cpu_model == ALPHA_MODEL_MIKASA_4_266) &&
         mikasa_read_boot_fetch_word (pa, &insn))
         return insn;
