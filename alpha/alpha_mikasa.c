@@ -37,6 +37,9 @@
 #include "mikasa/impure.h"
 #include "mikasa/platform.h"
 
+/* dc21064.h names encode the PAL IPR bank as well as the slot. */
+#define MIKASA_PALTEMP_INDEX(ipr) ((ipr) - IPR_M_PAL)
+
 /*
  * The DECchip header uses many legacy identifiers as macros that collide with
  * local identifiers (for example `va`, `ps`, `hier`, and interrupt state names).
@@ -63728,7 +63731,7 @@ if (pal_type == PAL_VMS) {
         mikasa_pal_ps |= MIKASA_PSV_IP;
     return r;
     }
-r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntInt],
+r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
     MODE_K, newipl & MIKASA_PSV_M_IPL);
 if (r == SCPE_OK) {
     R[16] = type;
@@ -63936,7 +63939,7 @@ if (!mikasa_pal_route_os_events ())
     return SCPE_NOFNC;
 if (pal_mode)
     return mikasa_pal_mchk_pal ();
-r = mikasa_pal_ent_dispatch_frame_pc (ev4_state.paltemp_raw[ptEntArith],
+r = mikasa_pal_ent_dispatch_frame_pc (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntArith)],
     MODE_K, mikasa_pal_ipl, (PC - 2) & ~((t_uint64) 2));
 if (r == SCPE_OK) {
     R[16] = summ;
@@ -65035,7 +65038,7 @@ if (r != SCPE_NOFNC)
 
 if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
     (abval == EXC_RSVI) && (pal_type == PAL_VMS) &&
-    (ev4_state.paltemp_raw[ptEntIF] != 0)) {
+    (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntIF)] != 0)) {
     sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
         "MIKASA PAL SYSBOOT RSVI pc=%llX ir=%08X route=ptEntIF\n",
         (unsigned long long) PC, ir);
@@ -65140,9 +65143,9 @@ if (!mikasa_pal_route_os_events ()) {
         (unsigned long long) mikasa_pal_ptbr,
         (unsigned long long) mikasa_pal_prbr,
         (unsigned long long) mikasa_pal_scbb,
-        (unsigned long long) ev4_state.paltemp_raw[ptEntMM],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntIF],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntInt],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntMM)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntIF)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
         pal_mode, mikasa_boot_state_name (mikasa_boot_state));
     return SCPE_NOFNC;
     }
@@ -65221,7 +65224,7 @@ switch (abval) {
                 }
             return r;
             }
-        r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntUna],
+        r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntUna)],
             MODE_K, mikasa_pal_ipl);
         if (r == SCPE_OK) {
             R[16] = p1;
@@ -66672,6 +66675,8 @@ switch (mode) {
 
 static t_uint64 mikasa_pal_read_ps (void)
 {
+if (pal_type == PAL_UNIX)
+    return (mikasa_pal_current_mode () == MODE_K ? 0 : 8) | (mikasa_pal_ipl & 7);
 return mikasa_pal_pack_ps (mikasa_pal_ipl, mikasa_pal_current_mode ());
 }
 
@@ -66947,14 +66952,14 @@ sim_debug (MIKASA_DBG_BOOT, &mikasa_dev,
     (unsigned long long) ev4_state.pal_base,
     (unsigned long long) mikasa_pal_mces,
     (unsigned long long) mikasa_pal_scbb,
-    (unsigned long long) ev4_state.paltemp_raw[ptEntInt],
+    (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
     (unsigned long long) mikasa_pal_read_ps (),
     (unsigned long long) R[16], (unsigned long long) R[17],
     (unsigned long long) R[18], (unsigned long long) R[26],
     (unsigned long long) R[27], (unsigned long long) SP);
 ev5_crd = 0;
 ev4_state.hirr_crr = 0;
-r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntInt],
+r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
     MODE_K, MIKASA_IPL_K_MCHK);
 if (r == SCPE_OK) {
     R[16] = MIKASA_INT_K_MCHK;
@@ -67011,7 +67016,7 @@ if (mikasa_pal_mces & (disable | in_progress))
     return SCPE_OK;
 mikasa_pal_mces |= pce ? MCES_PCRD : MCES_SCRD;
 mikasa_pal_set_paltemp_raw (25, mikasa_pal_mces);
-r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntInt],
+r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
     MODE_K, MIKASA_IPL_K_MCHK);
 if (r == SCPE_OK) {
     R[16] = MIKASA_INT_K_MCHK;
@@ -67196,26 +67201,26 @@ if (which > 5)
     return;
 switch (which) {
     case 0:
-        mikasa_pal_set_paltemp_raw (ptEntInt, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntInt), addr);
         break;
     case 1:
-        mikasa_pal_set_paltemp_raw (ptEntArith, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntArith), addr);
         break;
     case 2:
-        mikasa_pal_set_paltemp_raw (ptEntMM, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntMM), addr);
         break;
     case 3:
-        mikasa_pal_set_paltemp_raw (ptEntIF, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntIF), addr);
         break;
     case 4:
-        mikasa_pal_set_paltemp_raw (ptEntUna, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntUna), addr);
         break;
     case 5:
-        mikasa_pal_set_paltemp_raw (ptEntSys, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntSys), addr);
         break;
 #ifdef KDEBUG
     case 6:
-        mikasa_pal_set_paltemp_raw (ptEntDbg, addr);
+        mikasa_pal_set_paltemp_raw (MIKASA_PALTEMP_INDEX (ptEntDbg), addr);
         break;
 #endif
     }
@@ -68030,6 +68035,73 @@ lock_flag = 0;
 return SCPE_OK;
 }
 
+/* Alpha ARM III, OSF/1 exception stack (six quadwords). */
+enum {
+    OSF_FRAME_PS, OSF_FRAME_PC, OSF_FRAME_GP, OSF_FRAME_A0,
+    OSF_FRAME_A1, OSF_FRAME_A2, OSF_FRAME_QUADS
+};
+
+static t_bool mikasa_osf_stack_ok (t_uint64 sp, uint32 access)
+{
+t_uint64 pa;
+
+return !(sp & 7) && !mikasa_pal_test_va (sp, access, &pa) &&
+    mikasa_pal_valid_phys (pa, 8) &&
+    !mikasa_pal_test_va (sp + 8 * (OSF_FRAME_QUADS - 1), access, &pa) &&
+    mikasa_pal_valid_phys (pa, 8);
+}
+
+static t_stat mikasa_osf_enter (t_uint64 entry, uint32 ipl, t_uint64 pc)
+{
+uint32 mode = mikasa_pal_current_mode ();
+t_uint64 ps = mikasa_pal_read_ps ();
+t_uint64 sp = (mode == MODE_K ? SP : mikasa_pal_stkp[MODE_K]) -
+    8 * OSF_FRAME_QUADS;
+
+if (!mikasa_osf_stack_ok (sp, ACC_W (MODE_K)))
+    return STOP_KSNV;
+if (mode != MODE_K)
+    mikasa_pal_store_stack (MODE_U, SP);
+mikasa_pal_set_mode (MODE_K, ipl & 7);
+SP = sp;
+WriteQ (SP + 8 * OSF_FRAME_PS, ps);
+WriteQ (SP + 8 * OSF_FRAME_PC, pc);
+WriteQ (SP + 8 * OSF_FRAME_GP, R[29]);
+WriteQ (SP + 8 * OSF_FRAME_A0, R[16]);
+WriteQ (SP + 8 * OSF_FRAME_A1, R[17]);
+WriteQ (SP + 8 * OSF_FRAME_A2, R[18]);
+R[29] = ev4_state.paltemp_raw[20];
+mikasa_pal_set_pc (entry);
+lock_flag = 0;
+return SCPE_OK;
+}
+
+static t_stat mikasa_osf_return (t_bool syscall)
+{
+t_uint64 ps, pc;
+uint32 mode;
+
+if (!mikasa_osf_stack_ok (SP, ACC_R (MODE_K)))
+    return STOP_KSNV;
+ps = ReadQ (SP + 8 * OSF_FRAME_PS);
+pc = ReadQ (SP + 8 * OSF_FRAME_PC);
+R[29] = ReadQ (SP + 8 * OSF_FRAME_GP);
+if (!syscall) {
+    R[16] = ReadQ (SP + 8 * OSF_FRAME_A0);
+    R[17] = ReadQ (SP + 8 * OSF_FRAME_A1);
+    R[18] = ReadQ (SP + 8 * OSF_FRAME_A2);
+    }
+mode = (syscall || (ps & 8)) ? MODE_U : MODE_K;
+SP += 8 * OSF_FRAME_QUADS;
+mikasa_pal_store_stack (MODE_K, SP);
+if (mode == MODE_U)
+    SP = mikasa_pal_usp;
+mikasa_pal_set_mode (mode, mode == MODE_U ? 0 : (uint32) ps & 7);
+mikasa_pal_set_pc (pc & ~((t_uint64) 3));
+lock_flag = 0;
+return SCPE_OK;
+}
+
 static t_stat mikasa_pal_ent_dispatch_frame_pc (t_uint64 entry, uint32 newmode,
     uint32 newipl, t_uint64 frame_pc)
 {
@@ -68061,6 +68133,8 @@ if (entry == 0) {
             (unsigned long long) SP);
     return STOP_NSPAL;
     }
+if (pal_type == PAL_UNIX)
+    return mikasa_osf_enter (entry, newipl, frame_pc);
 if (newmode > MODE_U)
     ABORT (EXC_RSVO);
 newmode = mikasa_pal_stack_mode (newmode);
@@ -68121,7 +68195,7 @@ return mikasa_pal_ent_dispatch_frame_pc (entry, newmode, newipl, PC);
 
 static t_stat mikasa_pal_inst_fault_at_pc (uint32 code, t_uint64 frame_pc)
 {
-t_uint64 entry = ev4_state.paltemp_raw[ptEntIF];
+t_uint64 entry = ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntIF)];
 t_stat r;
 
 sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
@@ -68141,11 +68215,11 @@ if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) ||
         (unsigned long long) ev4_state.paltemp_raw[20],
         (unsigned long long) SP, (unsigned long long) mikasa_pal_read_ps (),
         mikasa_pal_current_mode (), mikasa_pal_ipl,
-        (unsigned long long) ev4_state.paltemp_raw[ptEntInt],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntArith],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntMM],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntUna],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntSys]);
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntArith)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntMM)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntUna)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntSys)]);
 if (getenv ("MIKASA_TRACE_PAL_STOP") != NULL) {
     uint32 frame_insn = 0;
     uint32 pc_insn = 0;
@@ -68161,11 +68235,11 @@ if (getenv ("MIKASA_TRACE_PAL_STOP") != NULL) {
         code, (unsigned long long) frame_pc, (unsigned long long) PC,
         frame_ok ? 1u : 0u, frame_insn, pc_ok ? 1u : 0u, pc_insn,
         (unsigned long long) entry,
-        (unsigned long long) ev4_state.paltemp_raw[ptEntInt],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntArith],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntMM],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntUna],
-        (unsigned long long) ev4_state.paltemp_raw[ptEntSys],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntArith)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntMM)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntUna)],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntSys)],
         mikasa_boot_state_name (mikasa_boot_state),
         pal_mode, mikasa_pal_current_mode (), mikasa_pal_ipl,
         (unsigned long long) R[26],
@@ -68203,13 +68277,13 @@ if (getenv ("MIKASA_TRACE_PAL_STOP") != NULL)
         "ra=%llX pv=%llX sp=%llX\n",
         (unsigned long long) PC,
         (unsigned long long) ((PC - 4) & M64),
-        (unsigned long long) ev4_state.paltemp_raw[ptEntSys],
+        (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntSys)],
         mikasa_boot_state_name (mikasa_boot_state),
         pal_mode, mikasa_pal_current_mode (), mikasa_pal_ipl,
         (unsigned long long) R[26],
         (unsigned long long) R[27],
         (unsigned long long) SP);
-return mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntSys],
+return mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntSys)],
     MODE_K, mikasa_pal_ipl);
 }
 
@@ -68327,7 +68401,7 @@ t_stat r;
 
 if (pal_type == PAL_VMS)
     return mikasa_pal_vms_mm_intexc (va, code, ref);
-r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[ptEntMM],
+r = mikasa_pal_ent_dispatch (ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntMM)],
     MODE_K, mikasa_pal_ipl);
 if (r != SCPE_OK)
     return r;
@@ -70213,12 +70287,12 @@ switch (fnc) {
                 "ent_una=%llX ent_sys=%llX pc=%llX\n",
                 (uint32) R[17], (unsigned long long) (R[16] &
                 ~((t_uint64) 3)),
-                (unsigned long long) ev4_state.paltemp_raw[ptEntInt],
-                (unsigned long long) ev4_state.paltemp_raw[ptEntArith],
-                (unsigned long long) ev4_state.paltemp_raw[ptEntMM],
-                (unsigned long long) ev4_state.paltemp_raw[ptEntIF],
-                (unsigned long long) ev4_state.paltemp_raw[ptEntUna],
-                (unsigned long long) ev4_state.paltemp_raw[ptEntSys],
+                (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntInt)],
+                (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntArith)],
+                (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntMM)],
+                (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntIF)],
+                (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntUna)],
+                (unsigned long long) ev4_state.paltemp_raw[MIKASA_PALTEMP_INDEX (ptEntSys)],
                 (unsigned long long) PC);
         break;
 
@@ -70612,7 +70686,9 @@ switch (fnc) {
             (unsigned long long) PC);
         break;
 
-    case MPAL_MF_WHAMI:
+    case MPAL_MF_WHAMI:                /* OSF/1 RTI shares this opcode. */
+        if (pal_type == PAL_UNIX)
+            return mikasa_osf_return (FALSE);
         R[0] = mikasa_pal_whami ();
         break;
 
@@ -70918,6 +70994,8 @@ switch (fnc) {
         return mikasa_pal_rei ();
 
     case MPAL_RETSYS:
+        if (pal_type == PAL_UNIX)
+            return mikasa_osf_return (TRUE);
         return mikasa_pal_retsys ();
 
     case MPAL_GENTRAP:
@@ -71029,6 +71107,8 @@ switch (fnc) {
         uint32 new_mode = mikasa_pal_current_mode ();
         uint32 old_ipl = mikasa_pal_ipl & MIKASA_PSV_M_IPL;
 
+        if (pal_type == PAL_UNIX)
+            new_ipl &= 7;
         R[0] = mikasa_pal_read_ps ();
         if ((mikasa_boot_state == MIKASA_BOOT_STATE_SYSBOOT_RUNNING) &&
             (getenv ("MIKASA_TRACE_PAL_IPL") != NULL)) {
