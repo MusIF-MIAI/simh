@@ -62845,7 +62845,7 @@ return (pdsc_pa == (callback_pa + MIKASA_CONSOLE_CB_DISPATCH_PD_OFF)) &&
 static t_bool mikasa_sysboot_synch_int_ret (t_uint64 ret);
 static t_stat mikasa_sysboot_synch_int_op1 (t_uint64 ret);
 
-static void mikasa_console_fixup_callback (void)
+static void mikasa_console_fixup_callback (t_bool native_entry)
 {
 t_uint64 hwrpb_va = R[17];
 t_uint64 crb_pa = mikasa_hwrpb_pa + MIKASA_CRB_OFF;
@@ -62858,19 +62858,19 @@ t_uint64 mapped_size;
 
 if ((hwrpb_va == 0) || !ADDR_IS_MEM (crb_pa + 0x47) ||
     !ADDR_IS_MEM (crb_pa + 0x1F)) {
-    R[0] = 0;
+    R[0] = native_entry ? Q_SIGN : 0;
     return;
     }
 
 dispatch_pd_pa = ReadPQ (crb_pa + 0x008);
 fixup_pd_pa = ReadPQ (crb_pa + 0x018);
-mapped_va = ReadPQ (crb_pa + 0x030);
+mapped_va = native_entry ? R[16] : ReadPQ (crb_pa + 0x030);
 mapped_pa = ReadPQ (crb_pa + 0x038);
 mapped_pages = ReadPQ (crb_pa + 0x040);
 if ((mapped_va == 0) || (mapped_pa == 0) || (mapped_pages == 0) ||
     !ADDR_IS_MEM (dispatch_pd_pa + 0x17) ||
     !ADDR_IS_MEM (fixup_pd_pa + 0x17)) {
-    R[0] = 0;
+    R[0] = native_entry ? Q_SIGN : 0;
     return;
     }
 mapped_size = mapped_pages * MIKASA_PAGE_SIZE;
@@ -62880,15 +62880,19 @@ mikasa_crb_heap_size = mapped_size;
 mikasa_console_cb_pa = mapped_pa;
 mikasa_console_cb_va = mapped_va;
 
-WritePQ (crb_pa + 0x000, mapped_va + MIKASA_CONSOLE_CB_DISPATCH_PD_OFF);
-WritePQ (crb_pa + 0x010, mapped_va + MIKASA_CONSOLE_CB_FIXUP_PD_OFF);
+/* The OS updates the CRB map and virtual descriptor pointers after
+ * calling the native FIXUP entry under the old mapping (ARM 26.3.8). */
+if (!native_entry) {
+    WritePQ (crb_pa + 0x000, mapped_va + MIKASA_CONSOLE_CB_DISPATCH_PD_OFF);
+    WritePQ (crb_pa + 0x010, mapped_va + MIKASA_CONSOLE_CB_FIXUP_PD_OFF);
+    }
 WritePQ (dispatch_pd_pa + 0x008,
     mapped_va + MIKASA_CONSOLE_CB_DISPATCH_OFF);
 WritePQ (fixup_pd_pa + 0x008,
     mapped_va + MIKASA_CONSOLE_CB_FIXUP_OFF);
 WritePQ (mikasa_hwrpb_pa + HWRPB_CHECKSUM_OFF,
     mikasa_sum_qwords (mikasa_hwrpb_pa, HWRPB_CHECKSUM_OFF));
-R[0] = 1;
+R[0] = native_entry ? 0 : 1;
 sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
     "MIKASA CCB fixup hwrpb_va=%llX cb_va=%llX cb_pa=%llX pages=%llX\n",
     (unsigned long long) hwrpb_va,
@@ -62995,7 +62999,7 @@ if ((fnc != HWRPB_CRB_K_GETC) && (fnc != HWRPB_CRB_K_PUTS) &&
 switch (fnc) {
 
     case HWRPB_CRB_K_FIXUP:
-        mikasa_console_fixup_callback ();
+        mikasa_console_fixup_callback (FALSE);
         break;
 
     case HWRPB_CRB_K_GETC:
@@ -71105,6 +71109,11 @@ switch (fnc) {
         if (mikasa_srm_os_handoff && !mikasa_direct_apb &&
             !mikasa_console_callback_pc ())
             return mikasa_pal_inst_fault (MIKASA_OSF_IF_K_OPCDEC);
+        if (pal_type == PAL_UNIX && (PC - 4) ==
+            mikasa_console_cb_va + MIKASA_CONSOLE_CB_FIXUP_OFF) {
+            mikasa_console_fixup_callback (TRUE);
+            return SCPE_OK;
+            }
         return mikasa_console_callback ();
 
     default:
