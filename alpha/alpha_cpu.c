@@ -125,6 +125,7 @@
 #include "alpha_defs.h"
 #include "alpha_ev5_defs.h"
 #include "alpha_ev4_state.h"
+#include "alpha_jit.h"
 
 extern void mikasa_trace_low_pc_cpu_jump (t_uint64 inst_pc, uint32 ir,
     uint32 ra, uint32 rb, t_uint64 rbv, t_uint64 new_pc);
@@ -529,12 +530,17 @@ REG cpu_reg[] = {
     { HRDATA (AMASK, arch_mask, 13), REG_RO },
     { HRDATA (IMPLV, impl_ver, 2), REG_RO },
     { BRDATA (PCQ, pcq, 16, 32, PCQ_SIZE), REG_RO+REG_CIRC },
+    { DRDATA (JITINS, alpha_jit_instructions, 64), REG_RO },
     { HRDATA (PCQP, pcq_p, 6), REG_HRO },
     { HRDATA (WRU, sim_int_char, 8) },
     { NULL }
     };
 
 MTAB cpu_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 1, "JIT", "JIT", &alpha_set_jit, &alpha_show_jit,
+      NULL, "Enable experimental native integer blocks on Linux x86-64" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "NOJIT", &alpha_set_jit, NULL,
+      NULL, "Use the interpreter" },
     { MTAB_XTD|MTAB_VDV, 0, "IDLE", "IDLE", &sim_set_idle, &sim_show_idle,
       NULL, "Enable Mikasa wait-for-interrupt and OpenVMS idle detection" },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL,
@@ -1260,7 +1266,8 @@ t_uint64 rbv, res;
 #define FAST_SYNC_OUT   PC = fpc, sim_interval = fint, \
                     alpha_pcc_fx.q = fpcc, ir = fir
 #define FAST_PCQ        pcq[pcq_p = (pcq_p - 1) & PCQ_MASK] = (fpc - 4) & M64
-#define FAST_BRANCH     fpc = (fpc + (SEXT_BDSP (I_GETBDSP (w)) << 2)) & M64
+#define FAST_BRANCH     fpc = (fpc + (SEXT_BDSP (I_GETBDSP (w)) << 2)) & M64; \
+                        if (alpha_jit_enabled) goto fast3_exit_top
 #define FAST_COND_BR(c) FAST_COMMIT; \
                     if (c) { FAST_PCQ; FAST_BRANCH; } \
                     FAST_NEXT
@@ -1375,6 +1382,7 @@ fast3_jmp:                                           /* JMP, JSR, RET, JSR_CO */
     fdat = R[rb];                                   /* in case Ra = Rb */
     if (ra != 31) R[ra] = fpc & ~((t_uint64) 3);
     fpc = (fdat & ~((t_uint64) 3)) | (fpc & 3);
+    if (alpha_jit_enabled) goto fast3_exit_top;
     FAST_NEXT;
 
 fast3_br:                                            /* BR, BSR */
@@ -1538,6 +1546,27 @@ while (reason == 0) {
             }
         }
 
+    /* The fast interpreters return here at taken branches when JIT is on.
+       A native block needs an already translated, executable RAM page.
+       A miss falls through to the normal fetch and dispatch paths. */
+    if (alpha_jit_enabled && fast_loop_ok && !pal_mode && !sim_step &&
+        !trap_summ && !intr_summ && !(PC & 3) && sim_interval > 1 &&
+        (cpu_model == ALPHA_PLATFORM_500AU || (is_mikasa && mikasa_boot_fetch_plain)) &&
+        IFC_HIT (PC) && ifc.mem) {
+        t_uint64 pa = ifc.pbase | VA_GETOFF (PC);
+        uint32 word = alpha_ram_read_longword (M, pa);
+        op = I_GETOP (word);
+        if (op == OP_LDA || op == OP_LDAH || op == OP_IALU || op == OP_ILOG) {
+            uint32 count = alpha_jit_run (pa, M, MEMSIZE, R, (uint32)sim_interval, &ir);
+            if (count) {
+                sim_interval -= (int32)count;
+                alpha_pcc_fx.q += count * alpha_pcc_add;
+                PC += count * 4;
+                continue;
+                }
+            }
+        }
+
 /* Fast loop.  It runs the common instructions (integer operates without
    overflow traps, LDA, LDAH, aligned LDL, LDQ, LDQ_U, STL, STQ, STQ_U on
    memory through fast_dpa, the integer branches, JMP, JSR and RET) with
@@ -1642,7 +1671,8 @@ while (reason == 0) {
                         alpha_pcc_fx.q = fpcc, ir = fir
 #define FAST_PCQ        pcq[pcq_p = (pcq_p - 1) & PCQ_MASK] = (fpc - 4) & M64
 #define FAST_IMM        ((t_uint64) (t_int64) fe->imm)
-#define FAST_BRANCH     fpc = (fpc + FAST_IMM) & M64
+#define FAST_BRANCH     fpc = (fpc + FAST_IMM) & M64; \
+                        if (alpha_jit_enabled) goto fast_exit_top
 #define FAST_RA         R[I_GETRA (w)]
 #define FAST_COND_BR(c) FAST_COMMIT; \
                         if (c) { FAST_PCQ; FAST_BRANCH; } \
@@ -1742,6 +1772,7 @@ while (reason == 0) {
         fdat = R[I_GETRB (w)];                          /* in case Ra = Rb */
         if (I_GETRA (w) != 31) FAST_RA = fpc & ~((t_uint64) 3);
         fpc = (fdat & ~((t_uint64) 3)) | (fpc & 3);
+        if (alpha_jit_enabled) goto fast_exit_top;
         FAST_NEXT;
 
     fast_br:                                            /* BR, BSR to R31 */

@@ -2219,7 +2219,7 @@ CDC1700_OPT = -I ${CDC1700D}
 ###
 
 ALPHAD = ${SIMHD}/alpha
-ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c ${ALPHAD}/alpha_cirrus.c \
+ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c ${ALPHAD}/alpha_jit.c ${ALPHAD}/alpha_cirrus.c \
     ${ALPHAD}/alpha_dka.c \
     ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev4_ipr.c ${ALPHAD}/alpha_ev4_pal.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
@@ -2930,7 +2930,7 @@ ${BIN}alpha-example.ini : alpha-example.ini
 	${MKDIRBIN}
 	-cp alpha-example.ini ${BIN}alpha-example.ini
 
-${BIN}alpha${EXE} : ${ALPHA} ${SIM} ${SCSI} ${SIMHD}/sim_scsi.h ${ALPHAD}/alpha_m300x_tcds.h ${ALPHAD}/alpha_m300x_lance.h ${ALPHAD}/alpha_mikasa_pal_layout.h ${ALPHAD}/alpha_mikasa_eisa.h ${ALPHAD}/alpha_mikasa_eth.h ${ALPHAD}/alpha_mikasa_keyboard.h ${ALPHAD}/alpha_mikasa_mouse.h makefile
+${BIN}alpha${EXE} : ${ALPHA} ${SIM} ${SCSI} ${SIMHD}/sim_scsi.h ${ALPHAD}/alpha_jit.h ${ALPHAD}/alpha_m300x_tcds.h ${ALPHAD}/alpha_m300x_lance.h ${ALPHAD}/alpha_mikasa_pal_layout.h ${ALPHAD}/alpha_mikasa_eisa.h ${ALPHAD}/alpha_mikasa_eth.h ${ALPHAD}/alpha_mikasa_keyboard.h ${ALPHAD}/alpha_mikasa_mouse.h makefile
 	${MKDIRBIN}
 	${CC} ${ALPHA} ${SIM} ${SCSI} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
 ifneq (,$(call find_test,${ALPHAD},alpha))

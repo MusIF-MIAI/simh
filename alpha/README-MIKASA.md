@@ -46,6 +46,19 @@ before `BOOT CPU`. At SRM enter `BOOT DKA100`. The installer can initialize
 DKA0, so use a separate target disk. A scripted configuration is provided
 in `alpha/mikasa-v73-install.ini`.
 
+## Experimental integer JIT
+
+On Linux x86-64, add `SET CPU JIT` before `BOOT CPU` to try native execution
+of frequently revisited sequences of LDA, LDAH, ADDQ, SUBQ, AND, BIS and XOR.
+The interpreter is the default. Use `SHOW CPU JIT` to read the number of guest
+instructions executed natively, or `SET CPU NOJIT` to return to the interpreter.
+Re-enabling the JIT starts a fresh cache and instruction count.
+
+Blocks stay within one mapped RAM page. PAL, memory operations and branches
+use the interpreter. Single-step, execution breakpoints and instruction
+history also use the interpreter. Run `python3 alpha/tests/jit.py` to compare
+both modes on the same instructions and event boundaries.
+
 ## Regression checks
 
 Run these commands from the repository root:

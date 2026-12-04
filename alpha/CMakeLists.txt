@@ -17,6 +17,7 @@ endif ()
 add_simulator(alpha
     SOURCES
         alpha_500au_syslist.c
+        alpha_jit.c
         alpha_cpu.c
         alpha_cirrus.c
         alpha_dka.c
