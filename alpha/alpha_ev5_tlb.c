@@ -53,8 +53,6 @@
 #include "alpha_ev4_state.h"
 #include <stdlib.h>
 
-#define ITLB_SORT       qsort (itlb, ITLB_SIZE, sizeof (TLBENT), &tlb_comp);
-#define DTLB_SORT       qsort (dtlb, DTLB_SIZE, sizeof (TLBENT), &tlb_comp);
 #define TLB_ESIZE       (sizeof (TLBENT)/sizeof (uint32))
 #define MM_RW(x)        (((x) & PTE_FOW)? EXC_W: EXC_R)
 
@@ -88,7 +86,7 @@ uint32 mm_exc (uint32 macc);
 void tlb_inval (TLBENT *tlbp);
 t_stat itlb_reset (void);
 t_stat dtlb_reset (void);
-int tlb_comp (const void *e1, const void *e2);
+static void tlb_sort (TLBENT *entries, uint32 count);
 t_stat tlb_reset (DEVICE *dptr);
 
 /* TLB data structures
@@ -269,7 +267,7 @@ if (flags & TLB_CI) {
             tlb_inval (&itlb[i]);
         }
     tlb_inval (&i_mini_tlb);
-    ITLB_SORT;
+    tlb_sort (itlb, ITLB_SIZE);
     }
 if (flags & TLB_CD) {
     for (i = 0; i < DTLB_SIZE; i++) {
@@ -278,7 +276,7 @@ if (flags & TLB_CD) {
             tlb_inval (&dtlb[i]);
         }
     tlb_inval (&d_mini_tlb);
-    DTLB_SORT;
+    tlb_sort (dtlb, DTLB_SIZE);
     }
 return;
 }
@@ -299,14 +297,14 @@ if (flags & TLB_CI) {
         if (!(itlb[i].pte & PTE_ASM)) tlb_inval (&itlb[i]);
         }
     tlb_inval (&i_mini_tlb);
-    ITLB_SORT;
+    tlb_sort (itlb, ITLB_SIZE);
     }
 if (flags & TLB_CD) {
     for (i = 0; i < DTLB_SIZE; i++) {
         if (!(dtlb[i].pte & PTE_ASM)) tlb_inval (&dtlb[i]);
         }
     tlb_inval (&d_mini_tlb);
-    DTLB_SORT;
+    tlb_sort (dtlb, DTLB_SIZE);
     }
 return;
 }
@@ -398,7 +396,7 @@ for (i = 0; i < ITLB_SIZE; i++) {
         tlbp->tag &= ~(uint32) tlbp->gh_mask;
         tlbp->pfn &= ~(uint32) tlbp->gh_mask;
         tlb_inval (&i_mini_tlb);
-        ITLB_SORT;
+        tlb_sort (itlb, ITLB_SIZE);
         /* Sorting moves the entry; find the hardware slot just loaded. */
         for (i = 0; i < ITLB_SIZE; i++) {
             if (itlb[i].idx == slot) return &itlb[i];
@@ -443,7 +441,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
             mikasa_spt_tail_trace++;
             }
         tlb_inval (&d_mini_tlb);
-        DTLB_SORT;
+        tlb_sort (dtlb, DTLB_SIZE);
         /* Sorting moves the entry; find the hardware slot just loaded. */
         for (i = 0; i < DTLB_SIZE; i++) {
             if (dtlb[i].idx == slot) return &dtlb[i];
@@ -505,7 +503,7 @@ for (i = 0; i < ITLB_SIZE; i++) {
     if (itlb[i].pte & PTE_ASM) itlb[i].asn = asn;
     }
 tlb_inval (&i_mini_tlb);
-ITLB_SORT;
+tlb_sort (itlb, ITLB_SIZE);
 return;
 } 
 
@@ -518,7 +516,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
     if (dtlb[i].pte & PTE_ASM) dtlb[i].asn = asn;
     }
 tlb_inval (&d_mini_tlb);
-DTLB_SORT;
+tlb_sort (dtlb, DTLB_SIZE);
 return;
 }
 
@@ -577,18 +575,27 @@ tlbp->gh_mask = 0;
 return;
 }
 
-/* Compare routine for qsort */
-
-int tlb_comp (const void *e1, const void *e2)
+/* Binary lookup needs entries ordered by ASN and VPN.  A refill changes
+   one entry, and invalidation often leaves the order intact. */
+static t_bool tlb_precedes (const TLBENT *a, const TLBENT *b)
 {
-const TLBENT *t1 = (const TLBENT *) e1;
-const TLBENT *t2 = (const TLBENT *) e2;
+return a->asn < b->asn || (a->asn == b->asn && a->tag < b->tag);
+}
 
-if (t1->asn > t2->asn) return +1;
-if (t1->asn < t2->asn) return -1;
-if (t1->tag > t2->tag) return +1;
-if (t1->tag < t2->tag) return -1;
-return 0;
+static void tlb_sort (TLBENT *entries, uint32 count)
+{
+uint32 i, j;
+for (i = 1; i < count; ++i) {
+    if (tlb_precedes (&entries[i], &entries[i - 1])) {
+        TLBENT entry = entries[i];
+        j = i;
+        do {
+            entries[j] = entries[j - 1];
+            --j;
+            } while (j && tlb_precedes (&entry, &entries[j - 1]));
+        entries[j] = entry;
+        }
+    }
 }
 
 /* ITLB reset */
