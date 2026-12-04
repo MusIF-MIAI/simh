@@ -754,6 +754,13 @@ return enabled != 0;
 #define MIKASA_PCB_UNIQUE           0x48
 #define MIKASA_PCBV_FLAGS           MIKASA_PCB_FEN
 #define MIKASA_PCB_THREAD           MIKASA_PCB_UNIQUE
+#define MIKASA_OSF_PCB_USP          0x08
+#define MIKASA_OSF_PCB_PTBR         0x10
+#define MIKASA_OSF_PCB_PCC          0x18
+#define MIKASA_OSF_PCB_ASN          0x1C
+#define MIKASA_OSF_PCB_UNIQUE       0x20
+#define MIKASA_OSF_PCB_FLAGS        0x28
+#define MIKASA_OSF_PCB_SIZE         0x40
 #define MIKASA_PCB_MIN_SIZE         0x50
 #define MIKASA_PROC_HALT_PCBB       0x0E8
 #define MIKASA_PROC_HALT_CODE       0x118
@@ -67161,6 +67168,12 @@ mikasa_pal_set_paltemp_raw (29, mikasa_pal_vtbr);
 
 static void mikasa_pal_write_fen (uint32 fen)
 {
+if (pal_type == PAL_UNIX) {
+    t_uint64 pa = mikasa_pal_pcbb + MIKASA_OSF_PCB_FLAGS;
+
+    WritePL (pa, (ReadPL (pa) & ~1u) | (fen & 1));
+    return;
+    }
 mikasa_pal_write_pcbb_flags (1, fen & 1);
 }
 
@@ -67746,41 +67759,62 @@ return STOP_HALT;
 
 /* OSF/1 HWPCB layout differs from the OpenVMS PCB, including the
  * locations of the page table root and the cycle counter offset. */
+static t_bool mikasa_osf_valid_pcbb (t_uint64 pcbb)
+{
+return !(pcbb & 7) && mikasa_pal_valid_phys (pcbb, MIKASA_OSF_PCB_SIZE) &&
+    ReadPQ (pcbb + MIKASA_OSF_PCB_PTBR) < (MEMSIZE >> VA_N_OFF);
+}
+
+static void mikasa_osf_load_context (t_uint64 pcbb)
+{
+t_uint64 ptbr = ReadPQ (pcbb + MIKASA_OSF_PCB_PTBR) << VA_N_OFF;
+uint32 asn = ReadPL (pcbb + MIKASA_OSF_PCB_ASN) & M16;
+uint32 fen = ReadPL (pcbb + MIKASA_OSF_PCB_FLAGS) & 1;
+
+if (ptbr != mikasa_pal_ptbr)
+    tlb_ia (TLB_CI | TLB_CD);
+mikasa_pal_pcbb = pcbb;
+mikasa_pal_ptbr = ptbr;
+mikasa_pal_store_stack (MODE_K, ReadPQ (pcbb));
+mikasa_pal_store_stack (MODE_U, ReadPQ (pcbb + MIKASA_OSF_PCB_USP));
+SP = mikasa_pal_stkp[MODE_K];
+pcc_h = (ReadPL (pcbb + MIKASA_OSF_PCB_PCC) - pcc_l) & M32;
+mikasa_pal_thread = ReadPQ (pcbb + MIKASA_OSF_PCB_UNIQUE);
+ev4_write_icsr (mikasa_pal_pcbb_icsr (ev5_icsr, asn, fen));
+itlb_set_asn (asn);
+dtlb_set_asn (asn);
+mikasa_pal_set_paltemp_raw (2, ev5_icsr);
+mikasa_pal_set_paltemp_raw (28, ptbr);
+mikasa_pal_set_paltemp_raw (31, pcbb);
+}
+
+static t_stat mikasa_osf_swpctx (void)
+{
+t_uint64 old_pcbb = mikasa_pal_pcbb;
+
+if (!mikasa_osf_valid_pcbb (R[16]) || !mikasa_pal_valid_phys (old_pcbb, MIKASA_OSF_PCB_SIZE))
+    ABORT (EXC_RSVO);
+WritePQ (old_pcbb, SP);
+WritePQ (old_pcbb + MIKASA_OSF_PCB_USP, mikasa_pal_usp);
+WritePL (old_pcbb + MIKASA_OSF_PCB_PCC, (pcc_h + pcc_l) & M32);
+WritePQ (old_pcbb + MIKASA_OSF_PCB_UNIQUE, mikasa_pal_thread);
+mikasa_osf_load_context (R[16]);
+R[0] = old_pcbb;
+return SCPE_OK;
+}
+
 static t_stat mikasa_pal_switch_to_osf (void)
 {
-t_uint64 pcbb = R[18];
-t_uint64 pfn;
-uint32 asn;
-uint32 fen;
-
-if ((R[17] & 3) || (pcbb & 7) ||
-    !mikasa_pal_valid_phys (pcbb, 64))
+if ((R[17] & 3) || !mikasa_osf_valid_pcbb (R[18]))
     ABORT (EXC_RSVO);
-pfn = ReadPQ (pcbb + 16);
-if (pfn >= (MEMSIZE >> VA_N_OFF))
-    ABORT (EXC_RSVO);
-
 pal_type = PAL_UNIX;
-mikasa_pal_pcbb = pcbb;
-mikasa_pal_ptbr = mikasa_pal_ptbr_from_pfn (pfn);
-mikasa_pal_store_stack (MODE_K, ReadPQ (pcbb));
-mikasa_pal_store_stack (MODE_U, ReadPQ (pcbb + 8));
-SP = mikasa_pal_stkp[MODE_K];
-pcc_h = (ReadPL (pcbb + 24) - pcc_l) & M32;
-asn = ReadPL (pcbb + 28) & M16;
-mikasa_pal_thread = ReadPQ (pcbb + 32);
-fen = ReadPL (pcbb + 40) & 1;
 /* Alpha Architecture Reference Manual, Table 27-3. */
 mikasa_pal_ps = 0;
 mikasa_pal_mces = 0;
 mikasa_pal_set_mode (MODE_K, 7);
 mikasa_pal_init_paltemp_regs ();
 mikasa_pal_init_ipr_shadows ();
-ev4_write_icsr (mikasa_pal_pcbb_icsr (ev5_icsr, asn, fen));
-itlb_set_asn (asn);
-dtlb_set_asn (asn);
-mikasa_pal_set_paltemp_raw (2, ev5_icsr);
-mikasa_pal_set_paltemp_raw (31, pcbb);
+mikasa_osf_load_context (R[18]);
 mikasa_pal_set_vptptr (R[19]);
 tlb_ia (TLB_CI | TLB_CD | TLB_CA);
 mikasa_pal_mark_pal_swapped ();
@@ -70079,7 +70113,7 @@ switch (fnc) {
         break;
 
     case MPAL_SWPCTX:
-        return mikasa_pal_swpctx ();
+        return pal_type == PAL_UNIX ? mikasa_osf_swpctx () : mikasa_pal_swpctx ();
 
     case MPAL_MF_ASN:
         R[0] = itlb_asn & ITB_ASN_M_ASN;
@@ -71046,7 +71080,7 @@ switch (fnc) {
         break;
 
     case MPAL_RD_UNQ:
-        if (mikasa_pal_valid_phys (mikasa_pal_pcbb + MIKASA_PCB_THREAD,
+        if (pal_type != PAL_UNIX && mikasa_pal_valid_phys (mikasa_pal_pcbb + MIKASA_PCB_THREAD,
             sizeof (t_uint64)))
             mikasa_pal_thread = ReadPQ (mikasa_pal_pcbb + MIKASA_PCB_THREAD);
         R[0] = mikasa_pal_thread;
@@ -71054,7 +71088,7 @@ switch (fnc) {
 
     case MPAL_WR_UNQ:
         mikasa_pal_thread = R[16];
-        if (mikasa_pal_valid_phys (mikasa_pal_pcbb + MIKASA_PCB_THREAD,
+        if (pal_type != PAL_UNIX && mikasa_pal_valid_phys (mikasa_pal_pcbb + MIKASA_PCB_THREAD,
             sizeof (t_uint64)))
             WritePQ (mikasa_pal_pcbb + MIKASA_PCB_THREAD, mikasa_pal_thread);
         break;
