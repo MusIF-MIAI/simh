@@ -257,6 +257,8 @@ t_stat r;
 const char *boot_name;
 t_seccnt read;
 
+if (cpu_model == ALPHA_PLATFORM_M300X)
+    return sim_messagef (SCPE_NOFNC, "M300X: native TCDS boot is not implemented\n");
 if (unitno != 0)
     return SCPE_ARG;
 uptr = dptr->units;

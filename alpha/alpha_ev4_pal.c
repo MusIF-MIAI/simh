@@ -11,7 +11,7 @@
    - After OS handoff, native PAL services are implemented in simulator code
      paths and progressively moved into EV4 backend files.
    - EV5 behavior remains isolated in alpha_ev5_pal.c for non-Mikasa models.
-   - Non-Mikasa models remain on EV5 backend behavior.
+   - The M300X vectors firmware calls directly into its EV4 PAL image.
 */
 
 #include "alpha_defs.h"
@@ -184,6 +184,8 @@ lock_flag = ev4_state.lock_flag;
 
 t_stat pal_proc_intr (uint32 lvl)
 {
+if (cpu_model == ALPHA_PLATFORM_M300X)
+    return ev4_palent (PC, EV4_PAL_OFF_INTR);
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
     ev4_sync_from_simh ();
     sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
@@ -201,6 +203,8 @@ return ev5_pal_proc_intr (lvl);
 
 t_stat pal_proc_trap (uint32 summ)
 {
+if (cpu_model == ALPHA_PLATFORM_M300X)
+    return ev4_palent (PC, EV4_PAL_OFF_ARITH);
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
     ev4_sync_from_simh ();
     sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
@@ -217,6 +221,15 @@ return ev5_pal_proc_trap (summ);
 
 t_stat pal_proc_excp (uint32 abval)
 {
+if (cpu_model == ALPHA_PLATFORM_M300X) {
+    switch (abval) {
+        case EXC_RSVI:  return ev4_palent (PC, EV4_PAL_OFF_OPCDEC);
+        case EXC_FPDIS: return ev4_palent (PC, EV4_PAL_OFF_FEN);
+        default:
+            return sim_messagef (SCPE_NOFNC, "M300X: unimplemented EV4 exception %X at PC %llX\n",
+                abval, (unsigned long long) PC);
+        }
+    }
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
     ev4_sync_from_simh ();
     sim_debug (MIKASA_DBG_PAL, &mikasa_dev,
@@ -233,6 +246,8 @@ return ev5_pal_proc_excp (abval);
 
 t_stat pal_proc_inst (uint32 fnc)
 {
+if (cpu_model == ALPHA_PLATFORM_M300X)
+    return ev4_call_palent (PC, fnc);
 if (cpu_model == ALPHA_MODEL_MIKASA_4_266) {
     static uint32 mikasa_halt_trace = 0;
 

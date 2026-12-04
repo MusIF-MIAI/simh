@@ -87,6 +87,11 @@
 
 #define ALPHA_PLATFORM_500AU        0
 #define ALPHA_PLATFORM_MIKASA       1
+#define ALPHA_PLATFORM_M300X        2
+
+extern uint32 cpu_model;
+t_bool m300x_read_io (t_uint64 pa, t_uint64 *value, uint32 length);
+t_bool m300x_write_io (t_uint64 pa, t_uint64 value, uint32 length);
 
 /* The PAL and MMU select the platform independently of the CPU module. */
 #define ALPHA_MODEL_500AU           ALPHA_PLATFORM_500AU

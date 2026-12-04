@@ -588,7 +588,7 @@ uint32 new_pal = ((uint32) ev5_excaddr) & 1;
 
 if (!pal_mode && (!(itlb_cm == MODE_K) ||               /* pal mode, or kernel */
     !pal_hwre_enabled ())) ABORT (EXC_RSVI);            /* and enabled? */
-if (ev4_ipr_is_mikasa ())
+if (ev4_ipr_is_mikasa () || cpu_model == ALPHA_PLATFORM_M300X)
     return ev4_rei ();
 PCQ_ENTRY;
 PC = ev5_excaddr;
@@ -612,6 +612,8 @@ fnc = I_GETMDSP (ir);
 ra = I_GETRA (ir);
 if (ev4_ipr_is_mikasa ())
     return ev4_pal_mfpr (ir);
+if (cpu_model == ALPHA_PLATFORM_M300X)
+    return ev4_pal_19 (ir);
 if (!pal_mode && (!(itlb_cm == MODE_K) ||               /* pal mode, or kernel */
     !pal_hwre_enabled ())) ABORT (EXC_RSVI);            /* and enabled? */
 switch (fnc) {
@@ -782,6 +784,8 @@ t_uint64 val = R[ra];
 
 if (ev4_ipr_is_mikasa ())
     return ev4_pal_mtpr (ir);
+if (cpu_model == ALPHA_PLATFORM_M300X)
+    return ev4_pal_1d (ir);
 if (!pal_mode && (!(itlb_cm == MODE_K) ||               /* pal mode, or kernel */
     !pal_hwre_enabled ())) ABORT (EXC_RSVI);            /* and enabled? */
 switch (fnc) {
@@ -966,7 +970,7 @@ return cpu_model == ALPHA_MODEL_MIKASA_4_266;
 
 static t_bool pal_hwre_enabled (void)
 {
-if (ev4_ipr_is_mikasa ())
+if (ev4_ipr_is_mikasa () || cpu_model == ALPHA_PLATFORM_M300X)
     return ev4_icsr_hwe ();
 return (ev5_icsr & ICSR_HWE) != 0;
 }
@@ -1100,7 +1104,8 @@ switch (idx) {
         return ev5_palbase & 0x00000003FFFFC000;
 
     case 12:                                            /* HIRR */
-        return mikasa_pal_live_hirr ();
+        /* No M300X device drives an external interrupt pin yet. */
+        return cpu_model == ALPHA_PLATFORM_M300X ? 0 : mikasa_pal_live_hirr ();
 
     case 13:                                            /* SIRR */
         return ((t_uint64) (ev5_sirr & SIRR_M_SIRR)) << SIRR_V_SIRR;

@@ -28,6 +28,7 @@ add_simulator(alpha
         alpha_fpi.c
         alpha_fpv.c
         alpha_io.c
+        alpha_m300x.c
         alpha_mikasa.c
         alpha_mikasa_eisa.c
         alpha_mikasa_eth.c

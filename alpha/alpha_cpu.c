@@ -141,10 +141,18 @@ enum {
     ALPHA_CPU_500AU,
     ALPHA_CPU_MIKASA_4_266,
     ALPHA_CPU_MIKASA_4_200,
-    ALPHA_CPU_MIKASA_4_233
+    ALPHA_CPU_MIKASA_4_233,
+    ALPHA_CPU_M300X
     };
 
 static const ALPHA_CPU_PROFILE cpu_profiles[] = {
+    [ALPHA_CPU_M300X] = {
+        .name = "DEC 3000 Model 300X",
+        .architecture = "EV4/21064 profile",
+        .platform = ALPHA_PLATFORM_M300X,
+        .implementation = IMPLV_EV4,
+        .frequency_hz = 175000000
+        },
     [ALPHA_CPU_500AU] = {
         .name = "AlphaStation 500au",
         .architecture = "EV5/21164 profile",
@@ -395,7 +403,7 @@ REG cpu_reg[] = {
     { HRDATA (PALTYPE, pal_type, 2), REG_HRO },
     { FLDATA (DMAPEN, dmapen, 0) },
     { DRDATA (MODEL, cpu_model, 8), REG_HRO|REG_DEPOSIT },
-    { DRDATA (MODULE, cpu_module, 2), REG_HRO },
+    { DRDATA (MODULE, cpu_module, 3), REG_HRO },
     { HRDATA (AMASK, arch_mask, 13), REG_RO },
     { HRDATA (IMPLV, impl_ver, 2), REG_RO },
     { BRDATA (PCQ, pcq, 16, 32, PCQ_SIZE), REG_RO+REG_CIRC },
@@ -409,6 +417,8 @@ MTAB cpu_mod[] = {
       NULL, "Enable Mikasa wait-for-interrupt and OpenVMS idle detection" },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL,
       NULL, "Disable idle detection" },
+    { MTAB_XTD|MTAB_VDV, ALPHA_CPU_M300X, NULL, "DEC3000-M300X",
+      &cpu_set_model, NULL, NULL, "Select experimental DEC 3000 Model 300X" },
     { MTAB_XTD|MTAB_VDV, ALPHA_CPU_500AU, NULL, "500AU",
       &cpu_set_model, NULL, NULL, "Set CPU model to AlphaStation 500au" },
     { MTAB_XTD|MTAB_VDV, ALPHA_CPU_MIKASA_4_266, NULL, "MIKASA",
@@ -1947,12 +1957,20 @@ trap_mask = trap_mask | ((t_uint64) 1u << rc);
 return;
 }
 
+static uint32 cpu_default_module (uint32 platform)
+{
+switch (platform) {
+    case ALPHA_PLATFORM_MIKASA: return ALPHA_CPU_MIKASA_4_266;
+    case ALPHA_PLATFORM_M300X: return ALPHA_CPU_M300X;
+    default: return ALPHA_CPU_500AU;
+    }
+}
+
 static void cpu_restore_model (REG *rptr, uint32 idx, t_value prev, t_value val)
 {
 /* Older snapshots save only MODEL. New snapshots restore MODULE after it. */
 if (rptr->loc == &cpu_model)
-    cpu_module = (val == ALPHA_PLATFORM_MIKASA)
-        ? ALPHA_CPU_MIKASA_4_266 : ALPHA_CPU_500AU;
+    cpu_module = cpu_default_module ((uint32) val);
 }
 
 /* Reset */
@@ -1985,6 +2003,8 @@ t_stat cpu_boot (int32 unitno, DEVICE *dptr)
 {
 switch (cpu_model) {
 
+    case ALPHA_PLATFORM_M300X:
+        return sim_messagef (SCPE_NOFNC, "M300X: native firmware bootstrap is not implemented\n");
     case ALPHA_PLATFORM_MIKASA:
         return mikasa_boot_rom (unitno);
 
@@ -1998,12 +2018,10 @@ return SCPE_ARG;
 
 const ALPHA_CPU_PROFILE *alpha_cpu_get_profile (void)
 {
-const ALPHA_CPU_PROFILE *profile = &cpu_profiles[cpu_module];
-
-if (profile->platform == cpu_model)
-    return profile;
-return &cpu_profiles[(cpu_model == ALPHA_PLATFORM_MIKASA)
-    ? ALPHA_CPU_MIKASA_4_266 : ALPHA_CPU_500AU];
+if (cpu_module < sizeof (cpu_profiles) / sizeof (cpu_profiles[0]) &&
+    cpu_profiles[cpu_module].platform == cpu_model)
+    return &cpu_profiles[cpu_module];
+return &cpu_profiles[cpu_default_module (cpu_model)];
 }
 
 t_stat cpu_set_model (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
