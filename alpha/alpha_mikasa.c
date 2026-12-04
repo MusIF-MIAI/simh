@@ -1919,6 +1919,7 @@ static const uint32 mikasa_ast_pri[16] = {
     0, MODE_K, MODE_E, MODE_K, MODE_S, MODE_K, MODE_E, MODE_K,
     MODE_U, MODE_K, MODE_E, MODE_K, MODE_S, MODE_K, MODE_E, MODE_K
     };
+static t_bool mikasa_full_srm_banks = FALSE;
 static t_bool mikasa_reference_boot_requested = FALSE;
 t_bool mikasa_reference_boot_active = FALSE;
 static t_bool mikasa_srm_bootstrap_pal = FALSE;
@@ -3072,6 +3073,24 @@ fprintf (st, "reference boot %s, next BOOT CPU %s\n",
 return SCPE_OK;
 }
 
+static t_stat mikasa_set_srm_banks (UNIT *uptr, int32 val, CONST char *cptr,
+    void *desc)
+{
+if (cptr && strcmp (cptr, "FULL") == 0)
+    mikasa_full_srm_banks = TRUE;
+else if (cptr && strcmp (cptr, "LEGACY") == 0)
+    mikasa_full_srm_banks = FALSE;
+else return SCPE_ARG;
+return SCPE_OK;
+}
+
+static t_stat mikasa_show_srm_banks (FILE *st, UNIT *uptr, int32 val,
+    CONST void *desc)
+{
+fprintf (st, "SRMBANKS=%s on reset", mikasa_full_srm_banks ? "FULL" : "LEGACY");
+return SCPE_OK;
+}
+
 static t_stat mikasa_show_eisanvram (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
 fprintf (st, "EISA NVRAM %s", mikasa_eisa_file ? mikasa_eisa_path : "in memory");
@@ -3086,6 +3105,9 @@ return SCPE_OK;
 }
 
 MTAB mikasa_mod[] = {
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "SRMBANKS", "SRMBANKS",
+      &mikasa_set_srm_banks, &mikasa_show_srm_banks, NULL,
+      "Select FULL or LEGACY firmware memory bank layout on reset" },
     { MTAB_XTD|MTAB_VDV|MTAB_NMO, 1, "REFERENCEBOOT", "REFERENCEBOOT",
       &mikasa_set_reference_boot, &mikasa_show_reference_boot, NULL,
       "Bypass selected guest boot assists on the next BOOT CPU" },
@@ -4607,6 +4629,12 @@ mikasa_comanche_reg[MIKASA_COMANCHE_VFP >> 5] = 0;
 mikasa_comanche_reg[MIKASA_COMANCHE_PD_LO >> 5] = 0;
 mikasa_comanche_reg[MIKASA_COMANCHE_PD_HI >> 5] = 0;
 
+/* Preserve the reset values used by the existing OpenVMS configuration. */
+if (!mikasa_full_srm_banks) {
+    mikasa_comanche_reg[MIKASA_COMANCHE_B0_CR >> 5] =
+        MIKASA_COMANCHE_CR_VALID | (MEMSIZE >= (1u << 30) ? 0x1Eu : 0);
+    return;
+    }
 /* 21071-CA tables 4-6 and 4-7: BAR<15:5> holds PA<33:23>;
  * each increment of Size halves the capacity of a bankset. */
 while (bank_size > MEMSIZE) {
