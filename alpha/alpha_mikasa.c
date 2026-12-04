@@ -904,7 +904,7 @@ return enabled != 0;
 #define MIKASA_COMANCHE_TRA_MASK    0x00007FFFu
 #define MIKASA_COMANCHE_TRB_MASK    0x00003FFFu
 #define MIKASA_COMANCHE_CR_VALID    0x00000001u
-#define MIKASA_COMANCHE_CR_SIZE_1G  0x0000001Eu
+#define MIKASA_COMANCHE_BANK_MAX    (256u << 20)
 #define MIKASA_EPIC_BASE            0x1A0000000ULL
 #define MIKASA_EPIC_SIZE            0x00001000
 #define MIKASA_APECS_PCI_IACK       0x1B0000000ULL
@@ -4587,7 +4587,8 @@ return;
 
 static void mikasa_comanche_init_regs (void)
 {
-uint32 bank0_size;
+uint32 bank_size = MIKASA_COMANCHE_BANK_MAX;
+uint32 size_code = 2;
 uint32 bank;
 
 memset (mikasa_comanche_reg, 0, sizeof (mikasa_comanche_reg));
@@ -4604,18 +4605,18 @@ mikasa_comanche_reg[MIKASA_COMANCHE_VFP >> 5] = 0;
 mikasa_comanche_reg[MIKASA_COMANCHE_PD_LO >> 5] = 0;
 mikasa_comanche_reg[MIKASA_COMANCHE_PD_HI >> 5] = 0;
 
-for (bank = 0; bank < MIKASA_COMANCHE_BANKS; bank++) {
-    mikasa_comanche_reg[(MIKASA_COMANCHE_B0_BAR >> 5) + bank] = 0;
-    mikasa_comanche_reg[(MIKASA_COMANCHE_B0_CR >> 5) + bank] = 0;
-    mikasa_comanche_reg[(MIKASA_COMANCHE_B0_TRA >> 5) + bank] = 0;
-    mikasa_comanche_reg[(MIKASA_COMANCHE_B0_TRB >> 5) + bank] = 0;
+/* 21071-CA tables 4-6 and 4-7: BAR<15:5> holds PA<33:23>;
+ * each increment of Size halves the capacity of a bankset. */
+while (bank_size > MEMSIZE) {
+    bank_size >>= 1;
+    size_code++;
     }
-bank0_size = (MEMSIZE >= 0x40000000u) ? MIKASA_COMANCHE_CR_SIZE_1G : 0;
-mikasa_comanche_reg[MIKASA_COMANCHE_B0_BAR >> 5] = 0;
-mikasa_comanche_reg[MIKASA_COMANCHE_B0_CR >> 5] =
-    MIKASA_COMANCHE_CR_VALID | bank0_size;
-mikasa_comanche_reg[MIKASA_COMANCHE_B0_TRA >> 5] = 0;
-mikasa_comanche_reg[MIKASA_COMANCHE_B0_TRB >> 5] = 0;
+for (bank = 0; bank < MEMSIZE / bank_size; bank++) {
+    mikasa_comanche_reg[(MIKASA_COMANCHE_B0_BAR >> 5) + bank] =
+        (bank * bank_size) >> 18;
+    mikasa_comanche_reg[(MIKASA_COMANCHE_B0_CR >> 5) + bank] =
+        MIKASA_COMANCHE_CR_VALID | (size_code << 1);
+    }
 return;
 }
 
