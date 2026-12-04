@@ -31,11 +31,10 @@ install_redhat() {
 install_linux() {
     sudo apt-get update -yqqm
     sudo apt-get install -ym pkg-config
-    sudo apt-get install -ym libpcre3-dev libpng-dev libedit-dev
-    sudo apt-get install -ym libegl1-mesa-dev libgles2-mesa-dev
-    sudo apt-get install -ym libsdl2-dev libfreetype6-dev libsdl2-ttf-dev
+    sudo apt-get install -ym libpcre2-dev libpng-dev libedit-dev
+    sudo apt-get install -ym libegl-dev libgles-dev
+    sudo apt-get install -ym libsdl2-dev libfreetype-dev libsdl2-ttf-dev
     sudo apt-get install -ym libpcap-dev libvdeplug-dev
-    sudo apt-get install -ym libpcre2-dev libpcre2-8-0
     sudo apt-get install -ym cmake cmake-data ninja-build
 }
 
