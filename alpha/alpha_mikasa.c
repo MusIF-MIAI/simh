@@ -7629,7 +7629,10 @@ switch (cdb[0]) {
 static t_bool mikasa_ncr_scsi_read (uint32 unit, uint32 lbn, uint32 blocks,
     const MIKASA_NCR_DMA_LIST *data)
 {
-uint8 buf[MIKASA_IO_BUFSIZE];
+/* Shared scratch for synchronous NCR reads on the simulator thread. */
+static uint8 buf[64 * 1024];
+uint32 batch_limit = sizeof (buf);
+uint32 buffered = 0, offset = 0;
 UNIT *uptr = &dka_unit[unit];
 t_uint64 bytes_left = ((t_uint64) blocks) * MIKASA_DKA_BLOCK_SIZE;
 uint32 done = 0;
@@ -7644,19 +7647,31 @@ if ((uptr->capac != 0) && (((t_uint64) lbn + blocks) > uptr->capac))
     return FALSE;
 
 while (bytes_left != 0) {
-    uint32 chunk = (bytes_left > sizeof (buf)) ? sizeof (buf) :
-        (uint32) bytes_left;
+    uint32 chunk;
 
-    t_seccnt sectors = (chunk + MIKASA_DKA_BLOCK_SIZE - 1) / MIKASA_DKA_BLOCK_SIZE;
-    t_seccnt read;
+    if (buffered == 0) {
+        uint32 size = (bytes_left > batch_limit) ? batch_limit : (uint32) bytes_left;
+        t_seccnt sectors = (size + MIKASA_DKA_BLOCK_SIZE - 1) / MIKASA_DKA_BLOCK_SIZE;
+        t_seccnt read;
 
-    if (sim_disk_rdsect (uptr, lbn, buf, &read, sectors) != SCPE_OK || read != sectors)
+        if (sim_disk_rdsect (uptr, lbn, buf, &read, sectors) != SCPE_OK || read != sectors) {
+            /* Replay at the original granularity to deliver the readable prefix. */
+            if (size <= MIKASA_IO_BUFSIZE)
+                return FALSE;
+            batch_limit = MIKASA_IO_BUFSIZE;
+            continue;
+            }
+        lbn += sectors;
+        buffered = size;
+        offset = 0;
+        }
+    /* Preserve SFBR and the completed DMA prefix if a later page faults. */
+    chunk = (buffered > MIKASA_IO_BUFSIZE) ? MIKASA_IO_BUFSIZE : buffered;
+    mikasa_ncr_set_sfbr (buf[offset + chunk - 1]);
+    if (!mikasa_ncr_write_dma_list_offset (data, done, buf + offset, chunk))
         return FALSE;
-    lbn += sectors;
-    if (chunk != 0)
-        mikasa_ncr_set_sfbr (buf[chunk - 1]);
-    if (!mikasa_ncr_write_dma_list_offset (data, done, buf, chunk))
-        return FALSE;
+    offset += chunk;
+    buffered -= chunk;
     done = done + chunk;
     bytes_left = bytes_left - chunk;
     }
