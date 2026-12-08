@@ -1,0 +1,243 @@
+SIMH Alpha 3.0-cache release notes
+==================================
+
+These are the Warp author's results for the AlphaServer 1000 4/266 (Mikasa)
+and DEC 3000 Model 300X. Warp derives from the uranus OSF/1 tree. The
+3.0-cache release renames uranus-2.0cache and ships the same simulator code.
+The sample configuration is now called alpha-example.ini and uses manual
+console input instead of EXPECT rules. These notes describe that release.
+
+Like uranus-1.0cache, the simulator has always-on interpreter optimizations
+and an optional decoded instruction cache. Version 2.0cache added OpenVMS
+V6.1 boot support on the DEC 3000. That guest previously stopped early in
+startup and now reaches the Username: prompt.
+
+Configuration
+-------------
+
+BIN/alpha emulates both systems. Select a model in your SIMH command file:
+
+    set cpu mikasa-4/266       AlphaServer 1000 4/266 running OpenVMS
+    set cpu dec3000-m300x      DEC 3000 Model 300X running OSF/1 or OpenVMS V6.1
+
+Place one of the following after model selection and before "boot cpu":
+
+    set cpu cache=enable
+    set cpu cache=disable
+
+The cache defaults to disabled. The other interpreter optimizations remain
+active in either mode. Use "show cpu cache" to inspect the setting.
+
+The sample alpha-example.ini describes each machine and both cache settings.
+The Alpha make target copies the file from the source root to BIN/ beside
+the executable. Paths in an ini file are relative to the directory from
+which you start BIN/alpha. To use another directory, add "cd <directory>"
+at the top of the file, or set a host environment variable. For example,
+use "attach -e dka0 %DISKS%/openvms7.3.img" in the file and start SIMH with
+"DISKS=/path/to/images BIN/alpha x.ini".
+
+OpenVMS V6.1 on the DEC 3000
+----------------------------
+
+Use block C of alpha-example.ini. Attach the system disk with
+"attach -e tcds3 ..." and enter "boot dka300" at the DEC console.
+OpenVMS requests the date and time at each boot. Enter it in the format
+"DD-MMM-YYYY  HH:MM", for example "06-DEC-2026 23:30". The tested disk
+reports missing serial and printer ports, LAT and DECnet circuits, and
+inactive product licenses during startup. Press Return after startup to
+display "Username:". Testing ended at this prompt because the account
+credentials for the disk were unavailable.
+
+Building
+--------
+
+Run "make alpha" from the repository root. The executable is BIN/alpha.
+The makefile supports profile-guided optimization (PGO) on GCC 11 and
+later. Other compilers ignore the supplied profile.
+
+    make alpha PGO=0             Build without the profile
+    make alpha WARNINGS=ERROR    Treat warnings as build failures
+
+The supplied profile was recorded with GCC 13.3 without SDL2, VDE or
+editline. It was generated for that GCC major/minor version and that set
+of build libraries. If the compiler version differs, the makefile reports
+"pgo-profile/ was made by another GCC version" and builds without it.
+On a different host, regenerate the profile or set PGO=0. The fast loops
+and the decoded instruction cache require compiler support for computed
+goto.
+
+To regenerate the profile, run "./build-alpha-pgo.sh gen", then exercise
+the instrumented BIN/alpha with representative workloads on both machines
+and with the cache enabled and disabled. Exit SIMH normally to write out
+the profile. Run "./build-alpha-pgo.sh" to rebuild with the new profile.
+
+Performance
+-----------
+
+The Warp author measured the following results on an AMD Ryzen 7 5700G
+using PGO. On Mikasa, VUPSX measures DCL loop iterations per second in
+OpenVMS V7.3 with "set mikasa referenceboot". For the DEC 3000 OSF/1 test,
+elapsed host time includes a single-user OSF/1 V3.0 boot and compiling and
+running a C program in the guest. The DEC 3000 OpenVMS V6.1 test measures
+elapsed host time to "Username:". The 1.0cache and 2.0cache builds were
+tested consecutively. Baseline results came from an earlier run on the
+same host.
+
+    Mikasa                             VUPSX (iterations/s)
+    Original baseline                    767
+    uranus-1.0cache, cache disabled      2917
+    uranus-1.0cache, cache enabled       3679
+    uranus-2.0cache, cache disabled      2916   (3.8 times baseline)
+    uranus-2.0cache, cache enabled       3672   (4.8 times baseline)
+
+    DEC 3000, OSF/1                    Host time (s)
+    Original baseline                    84
+    uranus-1.0cache, cache disabled      41.6
+    uranus-1.0cache, cache enabled       35.0
+    uranus-2.0cache, cache disabled      42.3   (2.0 times faster)
+    uranus-2.0cache, cache enabled       35.9   (2.3 times faster)
+
+    DEC 3000, OpenVMS V6.1             Host time to Username: (s)
+    uranus-2.0cache, cache disabled      38.9
+    uranus-2.0cache, cache enabled       32.4
+
+The 1.0cache and 2.0cache results agreed within run-to-run variation.
+The additional 2.0cache changes concern OpenVMS on the DEC 3000. The
+baseline could not boot OpenVMS V6.1 there. Release 3.0-cache used the
+same simulator code as 2.0cache and was not benchmarked separately. DEC
+3000 boots spend significant time in PALcode, which runs outside the
+fast loops. Host CPU temperature and turbo frequency affected VUPSX by
+several percent.
+
+The decoded instruction cache allocates 32 KB of entries for each 8 KB
+physical page from which the fast loop executes code. An entry uses 16
+bytes per instruction, with a total limit of 64 MB. Disabling the cache
+releases these allocations.
+
+Implementation
+--------------
+
+The following optimizations from the 1.0, 2.0 and 3.0 series are always on:
+
+1. Instruction-fetch translation cache (alpha_mmu.c, alpha_cpu.c,
+   alpha_ev5_tlb.c, alpha_ev5_defs.h and alpha_ev4_pal.c). ReadI reuses the
+   current page translation until itlb_gen changes. Outside PALmode,
+   sim_instr fetches directly from the translated RAM page. Relevant
+   mapping changes invalidate that state through IFC_FAST_INVALIDATE.
+2. The PCC uses a single 64-bit fixed-point accumulator (PCC_L and
+   alpha_pcc_update_add in alpha_defs.h, alpha_ev4_ipr.c, alpha_ev4_pal.c,
+   alpha_ev5_pal.c and alpha_cpu.c).
+3. Cached DTLB lookups and inline trans_d_fast retain the mini-TLB and
+   next-line-to-use (NLU) pointer side effects (alpha_ev5_tlb.c and
+   alpha_mmu.c).
+4. The quiet data path in alpha_mmu.c lets ReadL, ReadQ, WriteL, WriteQ,
+   WritePL and WritePQ access RAM directly when the skipped hooks would
+   only log information. Mikasa requires reference boot, debugging off and
+   no MIKASA_* environment variables. The DEC 3000 has no such hooks, and
+   requires debugging off and no MIKASA_* environment variables
+   (mikasa_mmu_refresh_env_quiet).
+5. mikasa_mem_write in alpha_mikasa.c filters writes with a per-page
+   bitmap before calling mikasa_mem_write_hooks. It returns immediately on
+   the DEC 3000. mikasa_boot_fetch_plain identifies the plain fetch path.
+6. The fast loop in sim_instr (alpha_cpu.c) keeps the PC, event counter and
+   PCC in host registers. It handles integer operate instructions without
+   overflow traps, LDA, LDAH, aligned RAM accesses for LDL, LDQ, LDQ_U,
+   STL, STQ and STQ_U, integer conditional branches, BR, BSR, JMP, JSR and
+   RET. The loop checks that it can finish an instruction before changing
+   architectural state. Otherwise the main loop executes it. This applies
+   to Mikasa and the DEC 3000, which uses data mapping from startup.
+   With decoding cache disabled, the fast loop runs in alpha_fast_loop3.
+
+Release 4.0-cache (step 1) added the optional decoded instruction cache:
+
+7. FAST_DEC allocates entries by physical page, one per longword of code
+   fetched by the fast loop. An entry contains the instruction word used
+   for decoding, the handler and the sign-extended displacement. Each hit
+   compares the cached word with current RAM. A store, DMA transfer, console
+   deposit or image load that changes the word forces a fresh decode. There
+   is a handler for each supported function of opcodes 10, 11 and 12 (hex)
+   and for each common opcode. cpu_set_cache handles "set cpu cache=enable".
+   The default is disabled.
+
+uranus-1.0cache added the following changes:
+
+8. "set cpu cache=enable|disable" and "show cpu cache" in alpha_cpu.c;
+   disabling the cache frees its pages.
+9. When a function contains two computed-goto dispatch loops, GCC relates
+   each indirect branch to the labels of both loops. The author observed
+   a performance loss of about 20%. The uncached loop therefore lives in
+   alpha_fast_loop3, while the cached loop remains in sim_instr.
+
+OpenVMS V6.1 on the DEC 3000 required four further changes:
+
+10. AST delivery in ev4_m300x_intr_summary (alpha_ev4_ipr.c). Deliver an
+    AST for mode n when n is less than or equal to the current mode
+    (kernel 0, executive 1, supervisor 2, user 3). This matches Mikasa's
+    ast_map. The previous comparison delivered an executive AST while the
+    CPU ran in kernel mode. REI then raised a reserved operand fault on
+    return to kernel context. SYSINIT exited with SS$_ROPRAND (0x454)
+    before creating STARTUP. Correcting the comparison allowed startup to
+    reach the login prompt and preserved the deterministic OSF/1 results.
+11. Unaligned accesses in alpha_ev4_pal.c. EXC_ALIGN previously stopped
+    the simulator with "M300X: unimplemented EV4 exception 3". The 21064
+    enters PALcode through UNALIGN at offset 0x11E0. The simulator records
+    VA and MM_CSR, including the opcode, Ra and the WR bit for writes, as
+    for data faults; PALcode emulates the access. The OpenVMS V6.1 boot
+    driver uses unaligned accesses; the tested OSF/1 boot did not.
+12. Quadword stores (STQ) in TCDS sparse space (alpha_m300x.c,
+    alpha_m300x_tcds.c and m300x_tcds_access_q). OpenVMS V6.1 drivers
+    write the TCDS and NCR 53C94 registers with data in the low longword
+    and enabled byte lanes in the high longword. Only enabled lanes change
+    in a 32-bit register. A write to an 8-bit ESP register requires lane 0.
+    Quadword reads return the same value as longword reads.
+13. Console SCC interrupts in alpha_m300x.c:
+    - With transmit interrupts enabled (WR1 bit 1), TxIP asserts one
+      character time after a write, at the programmed line speed and after
+      at least 20,000 instructions. WR0 "Reset Tx Int Pending" clears it.
+      Each channel has a timer in m300x_unit[6..9].
+    - Channel B's RR2 returns the WR2 vector with the status of the
+      highest-priority source, even with VIS=0. Both channels share WR2.
+    - The console polls for keyboard input once per emulated millisecond
+      and raises a receive interrupt for a new character when receive DMA
+      is off, WR3 enables the receiver, WR9 sets MIE and WR1 selects mode
+      10b (interrupt on every character, parity affects the vector).
+      OpenVMS uses this mode. OSF/1 uses DMA or mode 11b.
+
+Validation reported by the Warp author
+--------------------------------------
+
+- Deterministic runs derived virtual time solely from the instruction count.
+  Mikasa booted OpenVMS V7.3 with referenceboot, logged in and ran VUPSX.
+  The DEC 3000 booted OSF/1 V3.0 in single-user mode, compiled and ran a C
+  program and examined the final state. With caching and PGO enabled, the
+  2.0cache and 1.0cache console logs, "show time" instruction counts and
+  final registers, PC, PCC and PC queue matched. The author also reports
+  1.0cache matched the original baseline.
+- Without networking, multiuser OSF/1 V3.0 on the DEC 3000 reached "The
+  system is ready." and "login:". All 288 lines of the deterministic log,
+  including final CPU state, matched 1.0cache. This release's OSF/1 test
+  ended at the login prompt.
+- DEC 3000 OpenVMS V6.1 reached "Username:" with and without caching and
+  with and without PGO. With deterministic timing, cache-on and cache-off
+  logs matched across 310 lines, including "show time" and final CPU state.
+- The 39 .ini and .py tests in alpha/tests had the same outcomes as on
+  1.0cache, including five pre-existing Mikasa Python test failures.
+- OpenVMS V6.1 account login and networking on the DEC 3000 were untested.
+
+Known limitations in the Warp release
+------------------------------------
+
+- OpenVMS V6.1 on the DEC 3000 consumes a full host CPU at the prompt.
+  "set cpu idle" recognizes Mikasa OpenVMS V6.2 and V7.3 wait loops.
+- OpenVMS V6.1 on the DEC 3000 asks for the date and time at every boot.
+  Press Return at the end of startup to display "Username:". The possible
+  connection with the emulated clock has not been investigated.
+- DEC 3000 OpenVMS V6.2 (ovms6.2.img) loops through a BUGCHECK and reboot
+  after the date prompt and "%SYSINIT-E- error mounting system device,
+  status = 00000484". The cause is unknown.
+- As in the baseline, Mikasa OpenVMS V6.1 stops after "jumping to bootstrap
+  code" with "Internal error, PC: 2000D850". Its APB cannot identify the
+  PCI NCR 53C810 boot device. The author suspected lack of OpenVMS V6.1
+  support for the AS1000; this remained unverified.
+- The DEC 3000 SCC now generates transmit interrupts whenever software
+  enables WR1 bit 1. The single-user OSF/1 boot kept this bit clear.
