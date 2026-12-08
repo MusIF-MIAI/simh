@@ -14,4 +14,4 @@ With GCC 13.3 and the decoded instruction cache enabled on an AMD Ryzen 7 5700G,
 
 ## Credits
 
-Robert M. Supnik and the Open SIMH contributors developed the SIMH Alpha simulator. Mancausoft and Ss4Net contributed the Alpha simulator improvements.
+Robert M. Supnik and the Open SIMH contributors developed the SIMH Alpha simulator. Mancausoft and Ss4 contributed the Alpha simulator improvements.
