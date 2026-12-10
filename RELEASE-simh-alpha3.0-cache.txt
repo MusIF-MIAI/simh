@@ -56,7 +56,7 @@ The makefile supports profile-guided optimization (PGO) on GCC 11 and
 later. Other compilers ignore the supplied profile.
 
     make alpha PGO=0             Build without the profile
-    make alpha WARNINGS=ERROR    Treat warnings as build failures
+    make alpha WARNINGS=ALLOWED  Allow warnings (default builds treat them as errors)
 
 The supplied profile was recorded with GCC 13.3 without SDL2, VDE or
 editline. It was generated for that GCC major/minor version and that set
