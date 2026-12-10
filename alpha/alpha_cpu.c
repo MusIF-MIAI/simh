@@ -1556,7 +1556,10 @@ while (reason == 0) {
         t_uint64 pa = ifc.pbase | VA_GETOFF (PC);
         uint32 word = alpha_ram_read_longword (M, pa);
         op = I_GETOP (word);
-        if (op == OP_LDA || op == OP_LDAH || op == OP_IALU || op == OP_ILOG) {
+        if (op == OP_LDA || op == OP_LDAH ||
+            (op == OP_IALU && (I_GETIFNC (word) == 0x20 || I_GETIFNC (word) == 0x29)) ||
+            (op == OP_ILOG && (I_GETIFNC (word) == 0 || I_GETIFNC (word) == 0x20 ||
+                               I_GETIFNC (word) == 0x40))) {
             uint32 count = alpha_jit_run (pa, M, MEMSIZE, R, (uint32)sim_interval, &ir);
             if (count) {
                 sim_interval -= (int32)count;

@@ -12,11 +12,14 @@ static t_uint64 translations;
 #include <unistd.h>
 
 #define BLOCK_WORDS 16
-#define CACHE_SLOTS 512
+#define CACHE_SLOTS 4096
+#define COMPILE_VISITS 8
 
 typedef struct {
-    t_bool seen;
     t_uint64 pa;
+    t_uint64 candidate_pa;
+    uint32 visits;
+    uint32 replacements;
     uint32 count;
     uint32 checked;
     uint32 words[BLOCK_WORDS];
@@ -145,12 +148,21 @@ uint32 alpha_jit_run (t_uint64 pa, const t_uint64 *memory, t_uint64 capacity,
     const uint8 *bytes = (const uint8 *)memory + pa;
     uint32 n = block->count;
 
-    if (!block->seen || block->pa != pa) {
-        block->seen = TRUE;
+    if (!block->checked || block->pa != pa) {
+        /* Keep the resident translation while a colliding address warms up.
+           Raise the admission cost in slots that repeatedly replace code. */
+        if (!block->visits || block->candidate_pa != pa) {
+            block->candidate_pa = pa;
+            block->visits = 1;
+            return 0;
+        }
+        if (++block->visits < (COMPILE_VISITS << block->replacements))
+            return 0;
+        if (block->count && block->replacements < 6)
+            block->replacements++;
         block->pa = pa;
+        block->visits = 0;
         block->checked = 0;
-        block->count = 0;
-        return 0; /* Compile only after a second visit. */
     }
     /* Revalidate against live RAM on every entry, including after DMA,
        a console deposit, a remap, or a switch to a smaller RAM size. */

@@ -52,6 +52,14 @@ def test(enabled):
                        "go", "set on", state, "ex JITINS"])
 
     run(2003)  # Stop in the middle of a cached sequence.
+    # PA 0x5008 and 0x1000 hash to the same cache slot. One cold visit
+    # must leave the resident 13-instruction translation available. Start
+    # each probe with an interpreted branch to allow for an initial event.
+    script.extend(["dep tlb IMINI[2] 2", "dep -l 5008 20420001",
+                   "dep -l 500c 20420002", "dep -l 5004 C3E00000", "dep PC 1004"])
+    run(3)
+    script.extend(["dep tlb IMINI[2] 0", "dep -l 0ffc C3E00000", "dep PC 0ffc"])
+    run(14)
     script.extend(["dep -l 1004 20420020", "dep PC 1000"])
     run(1000)  # Modify the second word without changing the block address.
     script.extend(["dep tlb IMINI[2] 1", "dep -l 3000 20420008",
@@ -60,7 +68,10 @@ def test(enabled):
     script.extend(["dep -l 3ff0 43ff001f", "dep -l 3ff4 43ff001f",
                    "dep -l 3ff8 20420001", "dep -l 3ffc 20420002",
                    "dep -l 4000 20420004", "dep PC 1ff0"])
-    run(4)     # The following virtual page has no translation.
+    for _ in range(7):  # Warm the page tail without fetching the unmapped next page.
+        script.extend(["set runlimit 4 instructions", "set noon", "go", "set on",
+                       "dep PC 1ff0"])
+    run(4)
     script.extend(["dep PC 1ff0"])
     run(4)     # Revisit the page tail with a warm block.
     script.extend(["dep -l 3004 43ff001f", "dep PC 1000"])
@@ -73,8 +84,10 @@ def test(enabled):
     output = execute("\n".join(script) + "\n")
     states = re.findall(r"^(PC|IR|R\d+|PCQP|PCCL):\s*([0-9A-F]+)$", output, re.M)
     counters = [int(x) for x in re.findall(r"^JITINS:\s*(\d+)$", output, re.M)]
-    assert len(counters) == 9 and len(states) >= 60, output
+    assert len(counters) == 11 and len(states) >= 60, output
     if enabled:
+        assert counters[1] == counters[0] and counters[2] == counters[1] + 13, counters
+        counters = counters[2:]
         assert counters[0] > 0 and counters[2] > counters[1], counters
         assert counters[4] > counters[3] and counters[5] == counters[4], counters
         assert counters[6] > counters[5] and counters[8] == counters[7] == counters[6], counters
