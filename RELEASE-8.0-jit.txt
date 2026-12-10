@@ -1,0 +1,116 @@
+SIMH Alpha 8.0-jit release notes
+================================
+
+The Warp 8.0 release extends the 7.0 fast interpreter and x86-64 JIT to
+the DEC 3000 Model 300X (EV4), based on uranus-2.0cache. It also supports
+the AlphaServer 1000 4/266 (Mikasa). The following measurements and guest
+tests were reported by the Warp author for this release.
+
+Changes
+-------
+
+1. The DEC 3000 M300X supports the fast interpreter and optional JIT. The
+   JIT defaults to off on both models.
+2. The M300X JIT caches data translations so ordinary RAM loads and stores
+   can bypass the memory helpers. When a mini-TLB miss hits in the DTB,
+   the M300X always advances the next-line-to-use (NLU) pointer. Mikasa
+   advances it only under certain conditions. Generated code follows the
+   selected model's rules.
+3. By default the M300X processor cycle counter (PCC) advances with host
+   wall time, as on Mikasa. Guest CPU benchmarks can thus reflect host
+   speed. To use the historical instruction-based 175 MHz clock, run:
+
+       ALPHA_M300X_FIXED=1 BIN/alpha DEC3000.ini
+
+   In the author's fixed-clock tests, VUPS.COM returned 22.
+4. On the M300X, tlb_reinsert checks the order of the entire table on the
+   first load, after invalidation and at the start of sim_instr, which
+   accounts for console deposits and restores. This avoids repeating the
+   check on every load. Mikasa retains its previous check. M300X fetches
+   PALmode instructions directly from RAM when mapped there. The CPU skips
+   the redundant pal_eval_intr(1) call after PAL instructions in PALmode,
+   where it would return zero.
+5. This integration uses the project's existing Mikasa PAL register and
+   save-area definitions in alpha/alpha_mikasa_pal_layout.h.
+
+Configuration and builds
+------------------------
+
+Select a model, then choose a JIT setting before boot:
+
+    set cpu dec3000-m300x      DEC 3000 Model 300X
+    set cpu mikasa-4/266       AlphaServer 1000 4/266
+    set cpu jit               Enable native code generation
+    set cpu nojit             Disable native code generation
+    show cpu jit              Display status and generated code size
+
+The Warp release targets GCC on x86-64 Linux. The JIT handles instructions
+eligible for the fast interpreter outside PALmode.
+
+Run "make alpha" to build BIN/alpha. GCC 11 and later can use compatible
+profiles from pgo-profile/. The supplied GCC 13.3 profile includes OpenVMS
+V7.3 and OSF/1 on the M300X and OpenVMS V7.3 on Mikasa, with and without
+the JIT. Other compilers ignore these GCC profiles. "make alpha PGO=0"
+disables PGO. The default build treats compiler warnings as errors.
+
+To collect a new profile, run "./build-alpha-pgo.sh gen", exercise the
+instrumented simulator on representative workloads, exit SIMH normally and
+run "./build-alpha-pgo.sh" to rebuild with the profile.
+
+Optional compiler definitions for development:
+
+    -DALPHA_JIT_STATS     Include additional counters in "show cpu jit".
+    -DALPHA_JIT_SELFTEST  Set ALPHA_JIT_SELFTEST=1 to compare each translated
+                          operate instruction against the interpreter when
+                          the JIT first starts.
+    -DALPHA_STATE_TRACE   Set ALPHA_STATE_TRACE=file to log a CPU state hash
+                          at each event. This build also accepts
+                          ALPHA_M300X_PLAIN=1 to disable the M300X fast loop.
+
+Performance reported by Warp
+----------------------------
+
+The host was an AMD Ryzen 7 5700G running a PGO build with an OpenVMS V7.3
+guest. VUPS.COM reports an approximate system VUPS rating. VUPSX.COM reports
+DCL loop iterations per second.
+
+    M300X, release 8.0-jit             VUPS     VUPSX (iterations/s)
+    JIT, wall clock                     23      2865
+    JIT, ALPHA_M300X_FIXED=1            22      2747
+
+    Mikasa                             VUPSX (iterations/s)
+    Release 7.0-jit, JIT enabled       8380-8650
+    Release 8.0-jit, JIT enabled       8070-8480
+    Release 8.0-jit, JIT disabled      3750
+
+The author observed about 3% lower Mikasa performance from 7.0 to 8.0,
+within run-to-run variation. The 8.0 profile also trained on M300X guests.
+In the M300X fixed-clock VUPS phase (10.24 billion guest instructions),
+caching data translations reduced host time from 98 to 66 seconds for the
+JIT and from 84 to 74 seconds for the fast interpreter in the non-PGO test.
+
+Validation reported by Warp
+---------------------------
+
+- On Mikasa, OpenVMS V7.3 booted, logged in and ran VUPSX with virtual
+  time. The JIT and interpreter produced identical console output and
+  identical traces across 81,351 events. All 8,085,696 operate-instruction
+  comparisons matched.
+- With ALPHA_M300X_FIXED=1 on the M300X, OpenVMS V6.1 booted to Username:.
+  All 126,034 events matched across the ordinary interpreter, fast
+  interpreter, JIT and uranus ordinary interpreter. OSF/1 single-user
+  boot reported the same Time values. OpenVMS V7.3 executed 10,238,756,561
+  guest instructions in the VUPS phase and reported 22 VUPS and 2747 VUPSX.
+- The alpha/tests results matched release 7.0; m300x-tc.ini matched the
+  uranus binary. For exact M300X trace comparisons use ALPHA_M300X_FIXED=1.
+  The wall-clock mode varies between runs.
+
+Limitations reported by Warp
+----------------------------
+
+The M300X wall clock was tested with OpenVMS V7.3. The V6.1 and OSF/1 tests
+used fixed time. These tests did not cover OpenVMS V6.2. The main interpreter
+handles PALmode (including DTB miss handlers), multiply and operate
+instructions that can trap. PALmode accounted for about 20% of guest
+instructions and two thirds of host time on the measured M300X workload,
+limiting its speedup compared with Mikasa.
