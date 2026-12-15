@@ -582,7 +582,7 @@ MTAB cpu_mod[] = {
       &cpu_set_cache, &cpu_show_cache, NULL,
       "Decoded instruction cache of the fast loop: CACHE=ENABLE or CACHE=DISABLE (default)" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALO, 1, "JIT", "JIT", &cpu_set_jit, &cpu_show_jit,
-      "{=ENABLE|DISABLE}", "Enable (or with =DISABLE disable) the x86-64 JIT" },
+      "{=ENABLE|BACKGROUND|DISABLE|PAL|NOPAL}", "Select x86-64 JIT compilation mode" },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "NOJIT", &cpu_set_jit, NULL,
       NULL, "Disable the JIT (only the decoded instruction cache)" },
     { MTAB_XTD|MTAB_VDV, ALPHA_CPU_ES40_6_500, NULL, "ES40",
@@ -1270,6 +1270,7 @@ else alpha_pcc_add = ((t_uint64) 1) << 32;
     defined (__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 #define ALPHA_JIT       1
 #include <sys/mman.h>
+#include <pthread.h>
 #endif
 
 static t_bool alpha_fast_cache = FALSE;
@@ -1296,6 +1297,7 @@ static t_uint64 jit_st_xf[8];                           /* transfers: done, fetc
 
 #if defined (ALPHA_JIT)
 static void jit_reset (void);
+static void jit_collect (t_bool wait);
 #endif
 
 #if defined (ALPHA_STATE_TRACE)
@@ -1441,6 +1443,9 @@ static void fdec_free_all (void)
 {
 uint32 i;
 
+#if defined (ALPHA_JIT)
+jit_collect (TRUE);
+#endif
 for (i = 0; i < fdec_ntab; i++) {
     free (fdec_tab[i]);
     fdec_tab[i] = NULL;
@@ -1620,7 +1625,39 @@ typedef struct {
     const uint8         *ent[FDEC_PAGE_N];              /* the entry code of blk */
     JIT_SITE            *sites[FDEC_PAGE_N];            /* jumps waiting for it */
     uint16              cnt[FDEC_PAGE_N];               /* hits before */
+    uint8               pending[FDEC_PAGE_N / 8];
     } JIT_PAGE;
+
+/* In background mode only the worker owns the emitter and arena cursors.
+   The CPU owns all dispatch tables and patches branches between runs.
+   A job contains at most one jump per instruction plus a fall-through. */
+#define JIT_QUEUE_SIZE 256
+typedef struct {
+    JIT_PAGE *page;
+    FAST_DEC *entry;
+    const void *handler, *dispatch;
+    uint32 fo, len, words[JIT_MAX_LEN];
+    t_bool cross;
+    JIT_BLK *block;
+    uint32 links;
+    struct {
+        JIT_SITE *site;
+        uint32 slot;
+        } link[JIT_MAX_LEN + 1];
+    } JIT_JOB;
+
+static JIT_JOB jit_queue[JIT_QUEUE_SIZE];
+static JIT_JOB *jit_emitting;
+static pthread_t jit_worker;
+static pthread_mutex_t jit_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t jit_work = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t jit_done = PTHREAD_COND_INITIALIZER;
+static uint32 jit_head, jit_ready, jit_tail, jit_published, jit_discarded, jit_full;
+static t_bool jit_background, jit_stopping;
+/* Background compilation sees more overlapping entries before native
+   chaining takes over. Leave room for their exit stubs and constants. */
+#define JIT_BG_COLD_SIZE (18u << 20)
+static uint8 *jit_cold_base;
 
 /* EV6 ITB hits have no replacement side effects. Keep the validated fetch
    page and its dispatch table together. Entries in that table are checked
@@ -1809,9 +1846,11 @@ for (i = 0; i < jit_ntab; i++) {
     }
 if (jit_code != NULL) {
     jit_st_bytes += (t_uint64) (jit_hot - (jit_code + JIT_SHARED_SIZE));
-    jit_st_cbytes += (t_uint64) (jit_cold - (jit_code + JIT_CODE_SIZE - JIT_COLD_SIZE));
+    jit_st_cbytes += (t_uint64) (jit_cold - jit_cold_base);
     jit_hot = jit_code + JIT_SHARED_SIZE;
-    jit_cold = jit_code + JIT_CODE_SIZE - JIT_COLD_SIZE;
+    jit_cold_base = jit_code + JIT_CODE_SIZE -
+        (jit_background ? JIT_BG_COLD_SIZE : JIT_COLD_SIZE);
+    jit_cold = jit_cold_base;
     }
 jit_st_flush++;
 jit_data_ptr = jit_data;
@@ -2731,7 +2770,7 @@ jit_avx2 = __builtin_cpu_supports ("avx2") != 0;
 jit_code = (uint8 *) p;
 jit_slot = (void **) p;
 jit_hot = jit_code + JIT_SHARED_SIZE;
-jit_cold = jit_code + JIT_CODE_SIZE - JIT_COLD_SIZE;
+jit_cold = jit_cold_base = jit_code + JIT_CODE_SIZE - JIT_COLD_SIZE;
 jit_data_ptr = jit_data;
 jit_emit_shared ();
 for (i = 0; i < JIT_NROWS; i++)
@@ -2752,6 +2791,7 @@ return TRUE;
 static JIT_PAGE *jit_page_get (uint32 ppn)
 {
 if (jit_ntab != fdec_ntab) {                            /* follow fdec_tab */
+    jit_collect (TRUE);
     jit_reset ();
     free (jit_tab);
     jit_tab = (JIT_PAGE **) calloc (fdec_ntab, sizeof (JIT_PAGE *));
@@ -3325,6 +3365,15 @@ cold_end ();
 x_patch32 (at, fb);
 if (t == self_fo)
     x_patch32 (at, self->chain);
+else if (jit_emitting) {
+    uint32 index = jit_emitting->links++;
+
+    s = (JIT_SITE *) jit_data_ptr;
+    jit_data_ptr += (sizeof (JIT_SITE) + 15) & ~((size_t) 15);
+    s->rel = at;
+    jit_emitting->link[index].site = s;
+    jit_emitting->link[index].slot = t >> 2;
+    }
 else if (pg->blk[t >> 2] != NULL)
     x_patch32 (at, pg->blk[t >> 2]->chain);
 else if ((size_t) (jit_data + JIT_DATA_SIZE - jit_data_ptr) >= sizeof (JIT_SITE)) {
@@ -3753,22 +3802,13 @@ for (i = fo; i <= end; i += 4) {
 return TRUE;
 }
 
-/* Translate the run that starts at offset fo of the page at fmem (pg is
-   its translation page), whose first instruction has fast loop handler h.
-   NULL if there is nothing to translate or no room (then
-   jit_flush_pending asks for a flush). */
-
-static JIT_BLK *jit_translate (JIT_PAGE *pg, const uint8 *fmem, uint32 fo,
-    const void *h)
+/* Select instructions in CPU context. Eligibility depends on PAL mode,
+   the current CPU and the idle recognizer. */
+static uint32 jit_length (const uint8 *fmem, uint32 fo)
 {
-uint32 len, i, w, ra, t;
-unsigned char *at, *budget;
-JIT_BLK *b;
-JIT_SITE *s;
-size_t bsize;
-int32 rel;
+uint32 len, w;
 
-for (len = 0; (len < JIT_MAX_LEN) && ((fo + 4 * len) <= (VA_M_OFF & ~3)); ) {
+for (len = 0; len < JIT_MAX_LEN && fo + 4 * len <= (VA_M_OFF & ~3); ) {
     memcpy (&w, fmem + fo + 4 * len, 4);
     if (!jit_can (w))
         break;
@@ -3776,13 +3816,23 @@ for (len = 0; (len < JIT_MAX_LEN) && ((fo + 4 * len) <= (VA_M_OFF & ~3)); ) {
     if (jit_last (w))
         break;
     }
-if (len == 0)
-    return NULL;
+return len;
+}
+
+static JIT_BLK *jit_emit_run (JIT_PAGE *pg, const uint8 *words, uint32 fo,
+    const void *h, uint32 len, t_bool cross)
+{
+uint32 i, w, ra, t;
+unsigned char *at, *budget;
+JIT_BLK *b;
+size_t bsize;
+int32 rel;
+
 bsize = (sizeof (JIT_BLK) + len * sizeof (uint32) + 15) & ~((size_t) 15);
-if (((size_t) (jit_code + JIT_CODE_SIZE - JIT_COLD_SIZE - jit_hot) < (len * 160 + 1024)) ||
+if (((size_t) (jit_cold_base - jit_hot) < (len * 160 + 1024)) ||
     ((size_t) (jit_code + JIT_CODE_SIZE - jit_cold) < (len * 200 + bsize + 1024)) ||
-    ((size_t) (jit_data + JIT_DATA_SIZE - jit_data_ptr) < ((len + 2) * 16))) {
-    jit_flush_pending = TRUE;                           /* full: flush later */
+    ((size_t) (jit_data + JIT_DATA_SIZE - jit_data_ptr) < ((len + 2) * ((sizeof (JIT_SITE) + 15) & ~((size_t) 15))))) {
+    /* The CPU schedules the flush after the emitter returns. */
     return NULL;
     }
 jit_cold = (uint8 *) (((uintptr_t) jit_cold + 15) & ~((uintptr_t) 15));
@@ -3791,8 +3841,7 @@ jit_cold = jit_cold + bsize;
 jp = jit_hot;
 b->h = h;
 b->len = len;
-for (i = 0; i < len; i++)
-    memcpy (&b->w[i], fmem + fo + 4 * i, 4);
+memcpy (b->w, words, len * sizeof (uint32));
 
 /* Entry from the fast loop and from another run: the base of the words,
    and the events left must cover len. */
@@ -3957,7 +4006,7 @@ if (jit_last (b->w[len - 1]))                           /* it left already */
     ;
 else if (t <= (VA_M_OFF & ~3))
     j_chain (pg, b, fo, len, TRUE, b->w[len - 1], t, JIT_NEXT_SEQ);
-else if (!pal_mode && (es40_fast || m300x_fast || mikasa_boot_fetch_plain)) {
+else if (cross) {
     /* Fall through the page boundary without recording a taken branch.
        The target fetch still observes the ITB and event deadline. */
     x_mov_mi (0, X_R15, X_NOIDX, 0, JS (ir), b->w[len - 1]);
@@ -3965,11 +4014,167 @@ else if (!pal_mode && (es40_fast || m300x_fast || mikasa_boot_fetch_plain)) {
     }
 else j_exit (len, t, TRUE, b->w[len - 1], FALSE, 0, JIT_NEXT_SEQ);
 jit_hot = jp;
-for (s = pg->sites[fo >> 2]; s != NULL; s = s->next)    /* jumps waiting */
+return b;
+}
+
+static void jit_link_run (JIT_PAGE *pg, uint32 fo, JIT_BLK *b)
+{
+JIT_SITE *s;
+
+for (s = pg->sites[fo >> 2]; s != NULL; s = s->next)
     x_patch32 (s->rel, b->chain);
 pg->sites[fo >> 2] = NULL;
 jit_st_runs++;
-jit_st_ins += len;
+jit_st_ins += b->len;
+}
+
+/* Model, RAM base and EV6 fast mode are constant for a sim_instr call.
+   Drain before returning to SCP or recycling any page or code storage. */
+static void *jit_compile_thread (void *arg)
+{
+pthread_mutex_lock (&jit_lock);
+for (;;) {
+    JIT_JOB *job;
+
+    while (jit_ready == jit_tail && !jit_stopping)
+        pthread_cond_wait (&jit_work, &jit_lock);
+    if (jit_stopping)
+        break;
+    job = &jit_queue[jit_ready % JIT_QUEUE_SIZE];
+    pthread_mutex_unlock (&jit_lock);
+    jit_emitting = job;
+    job->block = jit_emit_run (job->page, (const uint8 *) job->words,
+        job->fo, job->handler, job->len, job->cross);
+    jit_emitting = NULL;
+    pthread_mutex_lock (&jit_lock);
+    jit_ready++;
+    if (jit_ready == jit_tail)
+        pthread_cond_signal (&jit_done);
+    }
+pthread_mutex_unlock (&jit_lock);
+return NULL;
+}
+
+static void jit_collect (t_bool wait)
+{
+uint32 ready;
+
+if (!jit_background || jit_head == jit_tail)
+    return;
+pthread_mutex_lock (&jit_lock);
+while (wait && jit_ready != jit_tail)
+    pthread_cond_wait (&jit_done, &jit_lock);
+ready = jit_ready;
+pthread_mutex_unlock (&jit_lock);
+while (jit_head != ready) {
+    JIT_JOB *job = &jit_queue[jit_head++ % JIT_QUEUE_SIZE];
+    JIT_PAGE *pg = job->page;
+    JIT_BLK *b = job->block;
+    uint32 slot = job->fo >> 2;
+    uint32 i;
+
+    pg->pending[slot >> 3] &= ~(1u << (slot & 7));
+    if (!b) {
+        jit_flush_pending = TRUE;
+        continue;
+        }
+    /* Every generated entry still checks the instruction words against
+       the live fetch page, including after DMA and self-modifying stores. */
+    if (job->entry->h != job->handler || job->entry->w != job->words[0] ||
+        pg->blk[slot]) {
+        jit_discarded++;
+        continue;
+        }
+    for (i = 0; i < job->links; i++) {
+        JIT_SITE *s = job->link[i].site;
+        uint32 target = job->link[i].slot;
+
+        if (pg->blk[target])
+            x_patch32 (s->rel, pg->blk[target]->chain);
+        else {
+            s->next = pg->sites[target];
+            pg->sites[target] = s;
+            }
+        }
+    jit_link_run (pg, job->fo, b);
+    pg->blk[slot] = b;
+    pg->ent[slot] = b->chain;
+    job->entry->h = job->dispatch;
+    jit_published++;
+    }
+}
+
+static void jit_worker_stop (void)
+{
+if (!jit_background)
+    return;
+jit_collect (TRUE);
+pthread_mutex_lock (&jit_lock);
+jit_stopping = TRUE;
+pthread_cond_signal (&jit_work);
+pthread_mutex_unlock (&jit_lock);
+pthread_join (jit_worker, NULL);
+jit_background = FALSE;
+}
+
+static t_bool jit_worker_start (void)
+{
+static t_bool registered;
+
+if (!registered) {
+    if (atexit (jit_worker_stop))
+        return FALSE;
+    registered = TRUE;
+    }
+jit_stopping = FALSE;
+if (pthread_create (&jit_worker, NULL, jit_compile_thread, NULL))
+    return FALSE;
+jit_background = TRUE;
+return TRUE;
+}
+
+static JIT_BLK *jit_translate (JIT_PAGE *pg, const uint8 *fmem, uint32 fo,
+    FAST_DEC *entry, const void *dispatch)
+{
+uint32 slot = fo >> 2, mask = 1u << (slot & 7);
+uint32 len;
+t_bool cross = !pal_mode && (es40_fast || m300x_fast || mikasa_boot_fetch_plain);
+JIT_BLK *b;
+
+if (jit_background && (jit_flush_pending || (pg->pending[slot >> 3] & mask)))
+    return NULL;
+len = jit_length (fmem, fo);
+if (!len)
+    return NULL;
+if (jit_background) {
+    JIT_JOB *job;
+
+    if (jit_tail - jit_head == JIT_QUEUE_SIZE) {
+        jit_full++;
+        return NULL;
+        }
+    pg->pending[slot >> 3] |= mask;
+    job = &jit_queue[jit_tail % JIT_QUEUE_SIZE];
+    job->page = pg;
+    job->entry = entry;
+    job->handler = entry->h;
+    job->dispatch = dispatch;
+    job->fo = fo;
+    job->cross = cross;
+    job->len = len;
+    job->links = 0;
+    memcpy (job->words, fmem + fo, len * sizeof (uint32));
+    pthread_mutex_lock (&jit_lock);
+    if (jit_tail++ == jit_ready)
+        pthread_cond_signal (&jit_work);
+    pthread_mutex_unlock (&jit_lock);
+    return NULL;
+    }
+b = jit_emit_run (pg, fmem + fo, fo, entry->h, len, cross);
+if (b)
+    jit_link_run (pg, fo, b);
+else
+    jit_flush_pending = TRUE;
 return b;
 }
 
@@ -3987,6 +4192,7 @@ return (*s == 0) && (*a == 0);
 t_stat cpu_set_jit (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
 t_bool on = (val != 0), legacy_pal = cpu_legacy_pal_jit;
+t_bool background = FALSE, mode_change = FALSE;
 
 if ((cptr != NULL) && *cptr) {
     if (val == 0)
@@ -3994,9 +4200,14 @@ if ((cptr != NULL) && *cptr) {
     if (jit_opt (cptr, "ENABLE") || jit_opt (cptr, "ENABLED") ||
         jit_opt (cptr, "ON"))
         on = TRUE;
+    else if (jit_opt (cptr, "BACKGROUND"))
+        background = TRUE;
     else if (jit_opt (cptr, "PAL") || jit_opt (cptr, "NOPAL")) {
         on = TRUE;
         legacy_pal = jit_opt (cptr, "PAL");
+#if defined (ALPHA_JIT)
+        background = jit_background;
+#endif
         }
     else if (jit_opt (cptr, "DISABLE") || jit_opt (cptr, "DISABLED") ||
         jit_opt (cptr, "OFF"))
@@ -4004,15 +4215,20 @@ if ((cptr != NULL) && *cptr) {
     else return SCPE_ARG;
     }
 #if defined (ALPHA_JIT)
+mode_change = background != jit_background;
 if (on && !jit_init ())
     return sim_messagef (SCPE_NOFNC, "JIT: no executable memory on this host\n");
+if (background && !jit_background && !jit_worker_start ())
+    return sim_messagef (SCPE_NOFNC, "JIT: cannot start compiler thread\n");
+if (!background)
+    jit_worker_stop ();
 #else
 if (on)
     return sim_messagef (SCPE_NOFNC, "JIT: only on x86-64 Linux with GCC\n");
 #endif
 if (on)
     alpha_fast_cache = TRUE;
-if (on != cpu_jit || legacy_pal != cpu_legacy_pal_jit) {
+if (mode_change || on != cpu_jit || legacy_pal != cpu_legacy_pal_jit) {
     cpu_jit = on;
     cpu_legacy_pal_jit = legacy_pal;
     fdec_free_all ();                                   /* drop translations */
@@ -4026,11 +4242,14 @@ fprintf (st, cpu_jit? "JIT": "NOJIT");
 #if defined (ALPHA_JIT)
 if (cpu_jit) {
     t_uint64 hb = jit_st_bytes + (t_uint64) (jit_hot - (jit_code + JIT_SHARED_SIZE));
-    t_uint64 cb = jit_st_cbytes + (t_uint64) (jit_cold - (jit_code + JIT_CODE_SIZE - JIT_COLD_SIZE));
+    t_uint64 cb = jit_st_cbytes + (t_uint64) (jit_cold - jit_cold_base);
 
     fprintf (st, ": %u runs, %u instructions, code %u KB hot %u KB cold, %u flushes, %.1f bytes per instruction hot %.1f cold",
         jit_st_runs, jit_st_ins, (uint32) (hb >> 10), (uint32) (cb >> 10), jit_st_flush,
         jit_st_ins? ((double) hb) / jit_st_ins: 0.0, jit_st_ins? ((double) cb) / jit_st_ins: 0.0);
+    if (jit_background)
+        fprintf (st, ", background: %u published, %u discarded, %u queue full",
+            jit_published, jit_discarded, jit_full);
     if (cpu_model == ALPHA_MODEL_MIKASA_4_266 || cpu_model == ALPHA_PLATFORM_M300X)
         fprintf (st, ", PALcode %s", cpu_legacy_pal_jit ? "enabled" : "disabled");
 #if defined (ALPHA_JIT_STATS)
@@ -4111,6 +4330,9 @@ if (MATCH_CMD (cptr, "ENABLE") == 0)
 else if (MATCH_CMD (cptr, "DISABLE") == 0) {
     alpha_fast_cache = FALSE;
     cpu_jit = FALSE;
+#if defined (ALPHA_JIT)
+    jit_worker_stop ();
+#endif
     fdec_release ();
     }
 else return SCPE_ARG;
@@ -4424,6 +4646,9 @@ if (abortval != 0) {                                    /* exception? */
         pcq_r->qptr = pcq_p;                            /* update pc q ptr */
         pc_align = ((uint32) PC) & 3;                   /* separate PC<1:0> */
         PC = PC & 0xFFFFFFFFFFFFFFFC;
+#if defined (ALPHA_JIT)
+        jit_collect (TRUE);
+#endif
         return -abortval;
         }
     reason = pal_proc_excp (abortval);                  /* pal processing */
@@ -4813,15 +5038,20 @@ while (reason == 0) {
         if (++fjpage->cnt[fo >> 2] < JIT_HOT)
             goto *fe->h;
         fjpage->cnt[fo >> 2] = 0;
-        fjb = jit_translate (fjpage, fmem, fo, fe->h);
+        if (jit_background) {
+            jit_collect (FALSE);
+            if (fe->h == &&fast_jit)
+                goto fast_jit;
+            }
+        fjb = jit_translate (fjpage, fmem, fo, fe, &&fast_jit);
         if (fjb == NULL) {
             uint32 fo2 = fo + 4;                        /* not one: the next? */
             FAST_DEC *fe2 = fe + 1;
 
-            if ((fo2 <= (VA_M_OFF & ~3)) && (fe2->h != &&fast_jit) &&
+            if ((!jit_background || !jit_can (w)) && (fo2 <= (VA_M_OFF & ~3)) && (fe2->h != &&fast_jit) &&
                 (memcmp (&fe2->w, fmem + fo2, 4) == 0) &&
                 (fjpage->blk[fo2 >> 2] == NULL) &&
-                ((fjb = jit_translate (fjpage, fmem, fo2, fe2->h)) != NULL)) {
+                ((fjb = jit_translate (fjpage, fmem, fo2, fe2, &&fast_jit)) != NULL)) {
                 fjpage->blk[fo2 >> 2] = fjb;
                 fjpage->ent[fo2 >> 2] = fjb->chain;
                 fe2->h = &&fast_jit;
@@ -6118,6 +6348,9 @@ PCC_L = PCC_L & M32;
 pcq_r->qptr = pcq_p;                                    /* update pc q ptr */
 pc_align = ((uint32) PC) & 3;                           /* separate PC<1:0> */
 PC = PC & 0xFFFFFFFFFFFFFFFC;
+#if defined (ALPHA_JIT)
+jit_collect (TRUE);
+#endif
 return reason;
 }
 
