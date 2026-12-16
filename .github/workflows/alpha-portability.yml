@@ -120,7 +120,7 @@ jobs:
             Haiku)
               pkgman install -y cmake ninja
               cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_STANDARD_LIBRARIES=-lnetwork -DNO_DEP_BUILD=ON \
+                -DNO_DEP_BUILD=ON \
                 -DWITH_ASYNC=OFF -DWITH_NETWORK=OFF -DWITH_VIDEO=OFF -DWITH_REGEX=OFF
               cmake --build build --target alpha --parallel 2
               exec sh .github/alpha-test.sh BIN/alpha
