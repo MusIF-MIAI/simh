@@ -26,7 +26,7 @@ jobs:
           - { os: ubuntu-24.04, cc: gcc, full: true }
           - { os: ubuntu-24.04-arm, cc: gcc }
           - { os: macos-15-intel, cc: clang }
-          - { os: macos-15, cc: clang }
+          - { os: macos-26, cc: clang }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -117,7 +117,7 @@ jobs:
             OpenBSD) sudo pkg_add gmake ;;
             NetBSD) sudo pkgin -y install gmake ;;
             MidnightBSD) sudo mport install gmake || command -v gmake ;;
-            Haiku) mkdir -p BIN/buildtools ;;
+            Haiku) export SHELL=/bin/bash ;;
             SunOS) sudo pkg install developer/build/gnu-make developer/gcc14 ;;
           esac
           sh .github/alpha-build.sh
