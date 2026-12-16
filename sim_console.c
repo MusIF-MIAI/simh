@@ -2891,16 +2891,46 @@ fprintf (st, "Console Send processing:\n");
 return sim_show_send_input (st, &sim_con_send);
 }
 
-/* Preserve the SEND queue for the emulated console during interrupt polls. */
+/* Keep input read by interrupt checks in guest delivery order. */
+#define SIM_CON_INTERRUPT_QUEUE_SIZE 64
+static t_stat sim_con_interrupt_input[SIM_CON_INTERRUPT_QUEUE_SIZE];
+static unsigned int sim_con_interrupt_head, sim_con_interrupt_count;
+
+static t_stat sim_poll_kbd_raw (void);
+
 void sim_poll_kbd_interrupt (void)
 {
-if (sim_con_send.extoff == sim_con_send.insoff)
-    (void) sim_poll_kbd ();
+t_stat c;
+unsigned int tail;
+
+if (sim_con_send.extoff != sim_con_send.insoff)
+    return;
+c = sim_poll_kbd_raw ();                               /* still recognize WRU when input is full */
+if (sim_con_console_port && (c & (SCPE_KFLAG | SCPE_BREAK)) &&
+    (sim_con_interrupt_count < SIM_CON_INTERRUPT_QUEUE_SIZE)) {
+    tail = (sim_con_interrupt_head + sim_con_interrupt_count) % SIM_CON_INTERRUPT_QUEUE_SIZE;
+    sim_con_interrupt_input[tail] = c;
+    ++sim_con_interrupt_count;
+    }
 }
 
-/* Poll for character */
-
 t_stat sim_poll_kbd (void)
+{
+t_stat c;
+
+if (sim_con_interrupt_count) {
+    sim_last_poll_kbd_time = sim_os_msec ();
+    c = sim_con_interrupt_input[sim_con_interrupt_head];
+    sim_con_interrupt_head = (sim_con_interrupt_head + 1) % SIM_CON_INTERRUPT_QUEUE_SIZE;
+    --sim_con_interrupt_count;
+    return c;
+    }
+return sim_poll_kbd_raw ();
+}
+
+/* Poll the host console. */
+
+static t_stat sim_poll_kbd_raw (void)
 {
 t_stat c;
 
