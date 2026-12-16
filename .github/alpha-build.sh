@@ -16,9 +16,6 @@ fi
 mode=${2:-headless}
 standard=${3:-}
 set -- alpha "GCC=$cc"
-if [ "$(uname -s)" = Haiku ]; then
-    set -- "$@" --trace SHELL=/bin/bash
-fi
 if [ "$mode" = headless ]; then
     set -- "$@" NONETWORK=1 NOVIDEO=1
 fi
