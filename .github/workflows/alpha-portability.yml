@@ -1,0 +1,143 @@
+name: Alpha portability
+
+on:
+  push:
+    branches: [ci/alpha-portability]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alpha-portability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: ${{ matrix.os }} / ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, cc: gcc }
+          - { os: ubuntu-24.04, cc: clang }
+          - { os: ubuntu-24.04, cc: gcc, full: true }
+          - { os: ubuntu-24.04-arm, cc: gcc }
+          - { os: macos-15-intel, cc: clang }
+          - { os: macos-15, cc: clang }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install networking and video dependencies
+        if: matrix.full
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpcap-dev libpcre2-dev libpng-dev libsdl2-dev libsdl2-ttf-dev
+      - name: Build and test Alpha
+        run: |
+          sh .github/alpha-build.sh ${{ matrix.cc }} ${{ matrix.full && 'full' || 'headless' }}
+
+  linux:
+    name: ${{ matrix.image }} / ${{ matrix.cc }} ${{ matrix.standard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:26.04', cc: gcc }
+          # Check the newer libc headers with the C23 qualifier-preserving APIs.
+          - { image: 'ubuntu:26.10', cc: gcc-15, standard: gnu23 }
+          - { image: 'ubuntu:26.10', cc: gcc }
+          - { image: 'debian:stable-slim', cc: gcc }
+          - { image: 'fedora:latest', cc: gcc }
+          - { image: 'alpine:latest', cc: gcc }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and test inside the distribution
+        env:
+          IMAGE: ${{ matrix.image }}
+          COMPILER: ${{ matrix.cc }}
+          STANDARD: ${{ matrix.standard }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e COMPILER -e STANDARD "$IMAGE" sh -ec '
+            if command -v apt-get >/dev/null; then
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential "$COMPILER" zlib1g-dev
+            elif command -v apk >/dev/null; then
+              apk add --no-cache build-base bash zlib-dev
+            else
+              dnf install -y gcc make which findutils diffutils zlib-devel
+            fi
+            sh .github/alpha-build.sh "$COMPILER" headless "$STANDARD"
+          '
+
+  vm:
+    name: ${{ matrix.os }} ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: freebsd, version: '14.5' }
+          - { os: freebsd, version: '15.1' }
+          - { os: openbsd, version: '8.0' }
+          - { os: netbsd, version: '11.0' }
+          - { os: dragonflybsd, version: '6.4.2' }
+          - { os: midnightbsd, version: '4.0.4' }
+          - { os: haiku, version: 'r1beta6' }
+          - { os: omnios, version: 'r151060' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Start virtual machine
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: ${{ matrix.os }}
+          version: ${{ matrix.version }}
+          shell: sh
+          sync_files: runner-to-vm
+      - name: Install GNU Make and build Alpha
+        shell: cpa.sh {0} --sync-files runner-to-vm
+        run: |
+          set -eu
+          case "$(uname -s)" in
+            FreeBSD|DragonFly) sudo pkg install -y gmake ;;
+            OpenBSD) sudo pkg_add gmake ;;
+            NetBSD) sudo pkgin -y install gmake ;;
+            MidnightBSD) sudo mport install gmake ;;
+            Haiku) pkgman install -y make ;;
+            SunOS) sudo pkg install developer/build/gnu-make developer/gcc14 ;;
+          esac
+          sh .github/alpha-build.sh
+
+  windows:
+    name: Windows / MSVC ${{ matrix.arch }}
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, Win32]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: >
+          cmake -S . -B build -A ${{ matrix.arch }}
+          -DNO_DEP_BUILD=ON -DWITH_NETWORK=OFF -DWITH_VIDEO=OFF -DWITH_REGEX=OFF
+      - name: Build Alpha
+        run: cmake --build build --config Release --target alpha --parallel 2
+      - name: Test Alpha
+        shell: bash
+        run: |
+          exe=$(find BIN -name alpha.exe -print -quit)
+          sh .github/alpha-test.sh "${exe:?Missing Alpha executable}"
