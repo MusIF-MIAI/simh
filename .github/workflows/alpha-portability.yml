@@ -65,7 +65,8 @@ jobs:
           COMPILER: ${{ matrix.cc }}
           STANDARD: ${{ matrix.standard }}
         run: |
-          docker run --rm -v "$PWD:/src" -w /src -e COMPILER -e STANDARD "$IMAGE" sh -ec '
+          git archive --prefix=source/ HEAD | tar -xf -
+          docker run --rm -v "$PWD/source:/src" -w /src -e COMPILER -e STANDARD "$IMAGE" sh -ec '
             if command -v apt-get >/dev/null; then
               apt-get update
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential "$COMPILER" zlib1g-dev
@@ -97,6 +98,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Export a source archive for guests without Git
+        run: git archive --prefix=source/ HEAD | tar -xf -
       - name: Start virtual machine
         uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
@@ -108,12 +111,13 @@ jobs:
         shell: cpa.sh {0} --sync-files runner-to-vm
         run: |
           set -eu
+          cd source
           case "$(uname -s)" in
             FreeBSD|DragonFly) sudo pkg install -y gmake ;;
             OpenBSD) sudo pkg_add gmake ;;
             NetBSD) sudo pkgin -y install gmake ;;
-            MidnightBSD) sudo mport install gmake ;;
-            Haiku) pkgman install -y make ;;
+            MidnightBSD) sudo mport install gmake || command -v gmake ;;
+            Haiku) mkdir -p BIN/buildtools ;;
             SunOS) sudo pkg install developer/build/gnu-make developer/gcc14 ;;
           esac
           sh .github/alpha-build.sh
@@ -133,7 +137,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -A ${{ matrix.arch }}
-          -DNO_DEP_BUILD=ON -DWITH_NETWORK=OFF -DWITH_VIDEO=OFF -DWITH_REGEX=OFF
+          -DNO_DEP_BUILD=ON -DWITH_ASYNC=OFF -DWITH_NETWORK=OFF -DWITH_VIDEO=OFF -DWITH_REGEX=OFF
       - name: Build Alpha
         run: cmake --build build --config Release --target alpha --parallel 2
       - name: Test Alpha
