@@ -84,10 +84,21 @@ firmware file unchanged and writes no intermediate image.
 
 ```text
 set es40 rom=clsrmrom.exe
+attach -e dka0 system.img
 boot cpu
 ```
 
-At the SRM prompt, use `boot dka0` if you attached a system disk as DKA0.
+Replace `system.img` with a writable copy of an installed system disk.
+At the SRM prompt, use `boot dka0`.
+
+Both image formats start after the board's SROM initialization. The simulator
+supplies the CPU and chipset status, 4 MB backup cache size, power-on time
+and TIG completion state in dual-port RAM. It does not execute the board
+SROM or program the TIG from flash. With `SET ES40 FLASH=filename`, the
+simulator exposes the supplied 2 MiB raw flash read-only and leaves the
+SROM and TIG validity flags unset because it cannot verify those images.
+Use `SET ES40 NOFLASH` to return to direct SRM startup without a flash file.
+
 Existing `set es40 rom=clsrmrom.decompressed.rom` commands still work,
 including on builds without zlib. The decompressed format contains the
 little-endian PC and PAL base followed by 2 MiB of RAM.
