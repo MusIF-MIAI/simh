@@ -373,6 +373,12 @@ if (data & 1) {                                         /* peripheral command */
                 }
             break;
 
+        case 0xE9:
+            /* Hosts identify the LK201 by its rejection of LK401 mode. */
+            sim_debug (DBG_CMD, &lk_dev, "LK401 mode unavailable\n");
+            LK_SEND_CHAR (LK_INERR);
+            break;
+
         case 0xAB:
             sim_debug (DBG_CMD, &lk_dev, "request keyboard ID\n");
             LK_SEND_CHAR (0x01);
