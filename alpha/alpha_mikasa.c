@@ -8641,6 +8641,12 @@ uint32 byte_limit;
 uint8 status;
 
 has_data = mikasa_ncr_cmd_data_phase (cdb, &data_phase);
+/* An empty optical drive rejects READ CAPACITY before requesting DATA IN.
+   Let the initiator's SCRIPTS dispatch directly to STATUS. */
+if (!mikasa_ncr_transaction.lun && cdb[0] == 0x25 &&
+    !(dka_unit[target].flags & UNIT_ATT) &&
+    dka_scsi_type (&dka_unit[target])->devtype == SCSI_CDROM)
+    has_data = FALSE;
 prepared_reply = !mikasa_ncr_transaction.lun &&
     (cdb[0] == 0x1A || cdb[0] == 0x5A || cdb[0] == 0x43);
 if (mikasa_ncr_transfer_limit (cdb, &byte_limit) && !byte_limit)
@@ -46621,6 +46627,11 @@ if (mikasa_pal_decode_vms_veneer_call (fnc, &fnc)) {
 if (mikasa_pal_route_os_events () && (fnc < 0x40) &&
     (mikasa_pal_current_mode () != MODE_K))
     ABORT (EXC_RSVI);
+if ((pal_type == PAL_UNIX) && (fnc == EV4_OSF_PAL_WHAMI_ENTRY)) {
+    /* OSF/1 needs only the processor ID, without the SWPPAL signature. */
+    R[0] = mikasa_pal_whami () & MIKASA_WHAMI_M_ID;
+    return SCPE_OK;
+    }
 if (mikasa_pal_sysboot_pre_handoff_pdsc (fnc, &pdsc_va, &entry_va)) {
     static uint32 pre_handoff_trace_count = 0;
 
